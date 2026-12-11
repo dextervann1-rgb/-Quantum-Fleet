@@ -31,7 +31,8 @@ export default function App() {
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [selectedMode, setSelectedMode] = useState<GameMode>('standard');
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
-  const [dockOpen, setDockOpen] = useState(true);
+  // Keep the battlefield unobstructed on first launch; the command dock remains one tap away.
+  const [dockOpen, setDockOpen] = useState(false);
 
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const calloutLayerRef = useRef<HTMLDivElement | null>(null);
@@ -83,14 +84,6 @@ export default function App() {
   const handleToggleAutoEngage = useCallback(() => {
     setSettings((prev) => ({ ...prev, autoEngage: !prev.autoEngage }));
     quantumAudio.playUiClick();
-  }, []);
-
-  const handleToggleFullscreen = useCallback(() => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
-    }
   }, []);
 
   useEffect(() => {
@@ -301,7 +294,6 @@ export default function App() {
           dockOpen={dockOpen}
           onToggleDock={() => setDockOpen((v) => !v)}
           onToggleMute={handleToggleMute}
-          onToggleFullscreen={handleToggleFullscreen}
           onToggleAutoEngage={handleToggleAutoEngage}
           onOpenHelp={() => {
             quantumAudio.playUiClick();

@@ -114,11 +114,11 @@ interface FlashLightSlot {
 }
 
 const CAMERA_PRESETS: Record<Exclude<CameraPreset, 'auto'>, { pos: [number, number, number]; target: [number, number, number] }> = {
-  overview: { pos: [0, 17.5, 19.5], target: [0, 0.5, 1.2] },
-  trench: { pos: [14.5, 10.2, 13.5], target: [0, 0.8, 2.2] },
-  top: { pos: [0, 26.5, 4.5], target: [0, 0, 0.5] },
-  tactical: { pos: [-13.5, 13.8, 15.8], target: [0, 0.4, 0.8] },
-  cinematic: { pos: [12, 14.5, 18.5], target: [0, 0.6, 0.6] },
+  overview: { pos: [0, 19.5, 22.5], target: [0, 0.3, 0.4] },
+  trench: { pos: [13.8, 11.5, 16], target: [0, 0.45, 0.2] },
+  top: { pos: [0, 29, 4.2], target: [0, 0, 0] },
+  tactical: { pos: [-13, 15, 18], target: [0, 0.35, 0.4] },
+  cinematic: { pos: [12, 16, 21], target: [0, 0.45, 0.2] },
 };
 
 const MAX_PARTICLES = 900;
@@ -203,8 +203,8 @@ export class QuantumSceneController {
   private fireballGeo: THREE.IcosahedronGeometry;
 
   // Auto-Director & OrbitControls harmony
-  private desiredCamPos = new THREE.Vector3(0, 17.5, 19.5);
-  private desiredCamTarget = new THREE.Vector3(0, 0.5, 1.0);
+  private desiredCamPos = new THREE.Vector3(0, 19.5, 22.5);
+  private desiredCamTarget = new THREE.Vector3(0, 0.3, 0.4);
   private isTransitioningCam = false;
   private manualOverrideTimer = 0;
   private lastPreset: CameraPreset = 'auto';
@@ -266,16 +266,16 @@ export class QuantumSceneController {
     this.scene.fog = new THREE.FogExp2(0x040711, 0.012);
 
     this.camera = new THREE.PerspectiveCamera(44, width / height, 0.2, 240);
-    this.camera.position.set(0, 17.5, 19.5);
+    this.camera.position.set(0, 19.5, 22.5);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.075;
     this.controls.maxPolarAngle = Math.PI * 0.46;
     this.controls.minPolarAngle = 0.14;
-    this.controls.minDistance = 10;
-    this.controls.maxDistance = 42;
-    this.controls.target.set(0, 0.5, 1.0);
+    this.controls.minDistance = 11;
+    this.controls.maxDistance = 46;
+    this.controls.target.set(0, 0.3, 0.4);
     this.controls.addEventListener('start', () => {
       this.isTransitioningCam = false;
       this.manualOverrideTimer = 6.0;
@@ -1162,30 +1162,32 @@ export class QuantumSceneController {
       this.isTransitioningCam = false;
     } else if (this.engine.cameraPreset === 'auto' && this.engine.screen === 'playing' && this.manualOverrideTimer <= 0) {
       const aspect = Math.max(0.65, this.camera.aspect);
-      const portraitZoom = aspect < 1.15 ? 1.32 : aspect < 1.45 ? 1.12 : 1.0;
+      // Keep both grids and the center trench legible on phones/tablets instead of
+      // zooming so far out that the battlefield becomes a tiny strip.
+      const portraitZoom = aspect < 1.15 ? 1.16 : aspect < 1.45 ? 1.08 : 1.0;
       const hint = this.engine.directorHint;
       const punch = hint.zoomPunch * 2.1;
 
-      let baseY = 17.6 * portraitZoom - punch * 0.7;
-      let baseZ = 18.8 * portraitZoom - punch;
-      let baseX = hint.focusX * 1.45 + Math.sin(t * 0.24) * 1.2;
-      let targetZ = hint.focusZ;
+      let baseY = 19.2 * portraitZoom - punch * 0.55;
+      let baseZ = 22.0 * portraitZoom - punch * 0.8;
+      let baseX = hint.focusX * 1.05 + Math.sin(t * 0.24) * 0.8;
+      let targetZ = hint.focusZ * 0.7;
 
       if (hint.boardBias === 'enemy') {
-        baseY = 16.2 * portraitZoom - punch * 0.6;
-        baseZ = 14.5 * portraitZoom - punch;
-        targetZ = -1.6;
+        baseY = 18.4 * portraitZoom - punch * 0.5;
+        baseZ = 19.6 * portraitZoom - punch * 0.7;
+        targetZ = -1.05;
       } else if (hint.boardBias === 'player') {
-        baseY = 15.8 * portraitZoom - punch * 0.6;
-        baseZ = 19.6 * portraitZoom - punch;
-        targetZ = 3.2;
+        baseY = 18.6 * portraitZoom - punch * 0.5;
+        baseZ = 22.2 * portraitZoom - punch * 0.7;
+        targetZ = 2.45;
       }
 
       this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, baseX, 3.2, dt);
       this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, baseY, 3.2, dt);
       this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, baseZ, 3.2, dt);
       this.controls.target.x = THREE.MathUtils.damp(this.controls.target.x, hint.focusX * 0.6, 3.8, dt);
-      this.controls.target.y = THREE.MathUtils.damp(this.controls.target.y, 0.45, 3.8, dt);
+      this.controls.target.y = THREE.MathUtils.damp(this.controls.target.y, 0.3, 3.8, dt);
       this.controls.target.z = THREE.MathUtils.damp(this.controls.target.z, targetZ, 3.8, dt);
     } else if (this.engine.cameraPreset === 'cinematic' && this.engine.screen === 'playing' && !this.isTransitioningCam) {
       const targetX = Math.sin(t * 0.28) * 9.5;

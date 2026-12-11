@@ -8,11 +8,9 @@ import {
   ChevronDown,
   ChevronUp,
   Crosshair,
-  FastForward,
   HelpCircle,
   Hexagon,
   Link2,
-  Maximize2,
   Pause,
   Radar,
   Repeat,
@@ -20,7 +18,6 @@ import {
   Shield,
   Snowflake,
   Sparkles,
-  Swords,
   Target,
   Volume2,
   VolumeX,
@@ -50,7 +47,6 @@ interface GameHudProps {
   dockOpen: boolean;
   onToggleDock: () => void;
   onToggleMute: () => void;
-  onToggleFullscreen: () => void;
   onToggleAutoEngage: () => void;
   onOpenHelp: () => void;
 }
@@ -93,13 +89,12 @@ export const GameHud: React.FC<GameHudProps> = ({
   dockOpen,
   onToggleDock,
   onToggleMute,
-  onToggleFullscreen,
   onToggleAutoEngage,
   onOpenHelp,
 }) => {
   const [activeTab, setActiveTab] = useState<ActiveDockTab>('sculpt');
   const [showObjectives, setShowObjectives] = useState(false);
-  const [showBonusTracker, setShowBonusTracker] = useState(true);
+  const [showBonusTracker, setShowBonusTracker] = useState(false);
 
   const sectorCfg = getSectorConfig(hud.sectorId);
   const tierCfg = getSkillTierConfig(hud.skillTier);
@@ -280,32 +275,6 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             <button
               type="button"
-              onClick={() => engine.cycleStance()}
-              title="Cycle Tactical Stance (T)"
-              className={`qf-btn qf-surface flex items-center gap-1.5 rounded-lg border px-2.5 py-2 font-display text-[11px] font-bold uppercase tracking-wider ${
-                hud.stance === 'assault'
-                  ? 'border-rose-400/70 text-rose-200'
-                  : hud.stance === 'fortify'
-                    ? 'border-emerald-400/70 text-emerald-200'
-                    : 'border-cyan-400/45 text-cyan-200'
-              }`}
-            >
-              <Swords className="h-3.5 w-3.5" />
-              <span>{hud.stance === 'assault' ? 'Overclock' : hud.stance === 'fortify' ? 'Fortify' : 'Balanced'} (T)</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => engine.advancePhaseEarly()}
-              title="Advance Phase Early (+12 AE)"
-              className="qf-btn qf-surface flex items-center gap-1.5 rounded-lg px-2.5 py-2 font-display text-[11px] font-bold uppercase tracking-wider text-cyan-200 hover:border-cyan-400/60"
-            >
-              <FastForward className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Next Phase</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => setShowObjectives((v) => !v)}
               title="Armada Threats, Objectives & Perks"
               className={`qf-btn qf-surface flex items-center gap-1.5 rounded-lg px-2.5 py-2 font-display text-[11px] font-bold uppercase tracking-wider ${
@@ -344,15 +313,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               className="qf-btn qf-surface rounded-lg p-2 text-slate-200 hover:border-cyan-400/60 hover:text-cyan-200"
             >
               {muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4 text-cyan-300" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleFullscreen}
-              title="Toggle Fullscreen"
-              className="qf-btn qf-surface hidden rounded-lg p-2 text-slate-200 hover:border-cyan-400/60 hover:text-cyan-200 sm:block"
-            >
-              <Maximize2 className="h-4 w-4" />
             </button>
 
             <button
@@ -585,11 +545,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                         : 'border border-transparent bg-slate-900/60 text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {tab === 'sculpt'
-                      ? '1. Sculpt & Counter'
-                      : tab === 'fleet'
-                        ? '2. Specialized Fleet'
-                        : '3. Ordnance & Defense'}
+                    {tab === 'sculpt' ? 'Sculpt' : tab === 'fleet' ? 'Fleet' : 'Ordnance'}
                   </button>
                 ))}
               </div>
