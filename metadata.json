@@ -1,6 +1,6 @@
 {
-  "name": "Quantum Fleet",
-  "description": "High-octane 3D neon arcade strategy game combining tetromino terrain sculpting, futuristic fleet command, dynamic cosmic obstacles, and orbital ordnance across dual quantum grids.",
+  "name": "Quantum's Elite Fleet",
+  "description": "Quantum's Elite Fleet — High-octane 3D neon arcade strategy game combining tetromino terrain sculpting, specialized fleet command, elemental ordnance combos, and adaptive AI warfare across dual quantum grids.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

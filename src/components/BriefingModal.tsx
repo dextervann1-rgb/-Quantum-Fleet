@@ -2,10 +2,12 @@ import React from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Calendar,
   CheckCircle2,
   Crosshair,
   Flame,
   Infinity as InfinityIcon,
+  Lock,
   Play,
   RefreshCw,
   Shield,
@@ -14,6 +16,7 @@ import {
   Target,
   Zap,
 } from 'lucide-react';
+import { getTodayDateKey } from '../game/storage';
 import {
   BriefingPreview,
   GameMode,
@@ -39,6 +42,7 @@ interface BriefingModalProps {
   }) => void;
   onLaunch: () => void;
   onOpenUpgrades: () => void;
+  onOpenWeapons: () => void;
   onBack: () => void;
 }
 
@@ -48,12 +52,15 @@ export const BriefingModal: React.FC<BriefingModalProps> = ({
   onUpdate,
   onLaunch,
   onOpenUpgrades,
+  onOpenWeapons,
   onBack,
 }) => {
   const sector = getSectorConfig(briefing.sectorId);
   const tier = getSkillTierConfig(briefing.skillTier);
   const isSectorCleared = profile.clearedSectors.includes(sector.id);
-  const modeBonus = briefing.mode === 'endless' ? 1.15 : 1.0;
+  const isDaily = briefing.mode === 'daily';
+  const dailyClearedToday = profile.dailyCompletedDate === getTodayDateKey();
+  const modeBonus = isDaily ? 1.3 : briefing.mode === 'endless' ? 1.15 : 1.0;
   const totalScoreMult = sector.scoreMult * tier.scoreMult * modeBonus;
   const totalXpMult = sector.xpMult * tier.xpMult;
 
@@ -105,17 +112,63 @@ export const BriefingModal: React.FC<BriefingModalProps> = ({
                 <InfinityIcon className="h-3 w-3" />
                 Endless +15%
               </button>
+              <button
+                type="button"
+                onClick={() => onUpdate({ mode: 'daily' })}
+                className={`qf-btn flex items-center gap-1.5 rounded-md px-2.5 py-1 font-display text-[11px] font-bold uppercase tracking-wider ${
+                  isDaily
+                    ? 'border border-amber-400/75 bg-amber-500/20 text-amber-200'
+                    : 'border border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Calendar className="h-3 w-3" />
+                Daily Op +30%
+              </button>
             </div>
           </div>
         </div>
 
         {/* SCROLLABLE BODY */}
         <div className="qf-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
+          {/* DAILY TACTICAL CHALLENGE BANNER */}
+          {isDaily && briefing.dailyInfo && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/50 bg-amber-500/10 px-4 py-3">
+              <div>
+                <div className="flex items-center gap-2 font-display text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300">
+                  <Calendar className="h-3.5 w-3.5" />
+                  Daily Tactical Challenge · {briefing.dailyInfo.dateKey}
+                </div>
+                <div className="mt-0.5 font-display text-sm font-extrabold uppercase tracking-wider text-white">
+                  {briefing.dailyInfo.codeName} — {sector.name} ({tier.name})
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 font-mono-num text-xs">
+                <span className="rounded-md border border-amber-400/45 bg-amber-500/15 px-2.5 py-1 font-bold text-amber-200">
+                  +30% Score Mult
+                </span>
+                <span
+                  className={`rounded-md border px-2.5 py-1 font-bold ${
+                    dailyClearedToday
+                      ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                      : 'border-cyan-400/45 bg-cyan-500/15 text-cyan-200'
+                  }`}
+                >
+                  {dailyClearedToday ? 'Daily +2 PT Claimed' : 'First Clear: +2 Upgrade PT'}
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* 1. SECTOR SELECTOR (LIVE 3D WORLD SWITCHER) */}
           <section>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="font-display text-[11px] font-bold uppercase tracking-[0.18em] text-cyan-300">
-                1. Select Combat Sector (Live 3D Backdrop)
+              <div className="flex items-center gap-1.5 font-display text-[11px] font-bold uppercase tracking-[0.18em] text-cyan-300">
+                <span>1. Select Combat Sector (Live 3D Backdrop)</span>
+                {isDaily && (
+                  <span className="flex items-center gap-1 text-[10px] text-amber-300">
+                    <Lock className="h-3 w-3" /> Locked for Daily Op
+                  </span>
+                )}
               </div>
               <div className="font-mono-num text-[11px] text-slate-400">
                 Sectors Cleared: <strong className="text-emerald-300">{profile.clearedSectors.length}/{SECTORS.length}</strong>
@@ -132,11 +185,14 @@ export const BriefingModal: React.FC<BriefingModalProps> = ({
                   <button
                     key={sec.id}
                     type="button"
-                    onClick={() => onUpdate({ sectorId: sec.id })}
+                    disabled={isDaily && !selected}
+                    onClick={() => !isDaily && onUpdate({ sectorId: sec.id })}
                     className={`qf-btn flex flex-col justify-between rounded-xl border p-2.5 text-left transition ${
                       selected
                         ? 'border-cyan-300 bg-[#0b1830] shadow-[0_0_20px_rgba(34,211,238,0.22)]'
-                        : 'border-slate-800 bg-[#070e1d]/90 hover:border-cyan-500/45'
+                        : isDaily
+                          ? 'border-slate-900 bg-[#050a16]/60 opacity-40'
+                          : 'border-slate-800 bg-[#070e1d]/90 hover:border-cyan-500/45'
                     }`}
                   >
                     <div>
@@ -193,11 +249,14 @@ export const BriefingModal: React.FC<BriefingModalProps> = ({
                       <button
                         key={t.id}
                         type="button"
-                        onClick={() => onUpdate({ skillTier: t.id })}
+                        disabled={isDaily && !active}
+                        onClick={() => !isDaily && onUpdate({ skillTier: t.id })}
                         className={`qf-btn flex flex-col items-start rounded-lg border px-2.5 py-2 text-left ${
                           active
                             ? 'border-cyan-300 bg-cyan-500/15'
-                            : 'border-slate-800 bg-[#050a16] hover:border-slate-600'
+                            : isDaily
+                              ? 'border-slate-900 bg-[#050a16]/50 opacity-40'
+                              : 'border-slate-800 bg-[#050a16] hover:border-slate-600'
                         }`}
                       >
                         <span
@@ -383,6 +442,15 @@ export const BriefingModal: React.FC<BriefingModalProps> = ({
               {profile.upgradePoints > 0 && (
                 <span className="font-mono-num text-white">({profile.upgradePoints} PT)</span>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenWeapons}
+              className="qf-btn flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 font-display text-xs font-bold uppercase tracking-wider text-cyan-200 hover:border-cyan-300"
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              Weapons Guide
             </button>
           </div>
 

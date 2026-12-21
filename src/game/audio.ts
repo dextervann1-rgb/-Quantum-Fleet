@@ -1,4 +1,4 @@
-// Procedural Web Audio API synthesizer for Quantum Fleet (distinct weapon signatures + subtle synth ambient pulse)
+// Procedural Web Audio API synthesizer for Quantum's Elite Fleet (distinct weapon signatures + subtle synth ambient pulse)
 
 class QuantumAudioEngine {
   private ctx: AudioContext | null = null;

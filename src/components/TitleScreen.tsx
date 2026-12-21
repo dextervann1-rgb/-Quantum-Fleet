@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Award, BarChart3, BookOpen, Gift, Infinity as InfinityIcon, Play, Settings, Shield, Sparkles, Swords } from 'lucide-react';
-import { APP_ICON_URL, GameMode, PlayerProfile } from '../game/types';
-import { rankTitle, xpForNextRank } from '../game/storage';
+import { Award, BarChart3, BookOpen, Calendar, Gift, GraduationCap, Infinity as InfinityIcon, Play, Settings, Shield, Sparkles, Swords } from 'lucide-react';
+import { APP_ICON_URL, COMMANDER_MEDALS, GameMode, PlayerProfile } from '../game/types';
+import { getTodayDateKey, rankTitle, xpForNextRank } from '../game/storage';
 
 interface TitleScreenProps {
   profile: PlayerProfile;
@@ -9,8 +9,9 @@ interface TitleScreenProps {
   canClaimDaily: boolean;
   onSelectMode: (mode: GameMode) => void;
   onPlay: () => void;
+  onStartTutorial: () => void;
   onClaimDaily: () => void;
-  onOpenModal: (modal: 'upgrades' | 'stats' | 'howto' | 'settings') => void;
+  onOpenModal: (modal: 'upgrades' | 'stats' | 'howto' | 'settings' | 'weapons') => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -19,12 +20,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   canClaimDaily,
   onSelectMode,
   onPlay,
+  onStartTutorial,
   onClaimDaily,
   onOpenModal,
 }) => {
   const [iconBroken, setIconBroken] = useState(false);
   const nextXp = xpForNextRank(profile.rank);
   const xpPct = Math.min(100, Math.round((profile.xp / nextXp) * 100));
+  const today = getTodayDateKey();
+  const dailyBest = profile.dailyBestDate === today ? profile.dailyBestScore : 0;
+  const dailyDoneToday = profile.dailyCompletedDate === today;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-5 sm:p-8">
@@ -43,7 +48,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             {!iconBroken ? (
               <img
                 src={APP_ICON_URL}
-                alt="Quantum Fleet Emblem"
+                alt="Quantum's Elite Fleet Emblem"
                 referrerPolicy="no-referrer"
                 onError={() => setIconBroken(true)}
                 className="h-full w-full object-cover"
@@ -76,17 +81,24 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         <div className="flex flex-wrap items-center gap-4 text-xs tracking-wide text-slate-300">
           <div className="flex flex-wrap items-center gap-2.5 font-mono-num">
             <span className="uppercase text-slate-400">
-              {selectedMode === 'endless' ? 'Endless Best' : 'High Score'}
+              {selectedMode === 'endless' ? 'Endless Best' : selectedMode === 'daily' ? 'Daily Best' : 'High Score'}
             </span>
             <span className="text-sm font-bold text-cyan-300">
-              {(selectedMode === 'endless' ? profile.endlessHighScore : profile.highScore).toLocaleString()}
+              {(selectedMode === 'endless'
+                ? profile.endlessHighScore
+                : selectedMode === 'daily'
+                  ? dailyBest
+                  : profile.highScore
+              ).toLocaleString()}
             </span>
             <span className="text-slate-600">·</span>
             <span className="uppercase text-slate-400">Sectors</span>
             <span className="text-sm font-bold text-fuchsia-300">{profile.clearedSectors.length}/5</span>
             <span className="text-slate-600">·</span>
-            <span className="uppercase text-slate-400">Best Combo</span>
-            <span className="text-sm font-bold text-amber-300">{profile.bestCombo}x</span>
+            <span className="uppercase text-slate-400">Medals</span>
+            <span className="text-sm font-bold text-amber-300">
+              {profile.unlockedMedals.length}/{COMMANDER_MEDALS.length}
+            </span>
             <span className="text-slate-600">·</span>
             <span className="uppercase text-slate-400">Wins</span>
             <span className="text-sm font-bold text-emerald-300">{profile.wins}</span>
@@ -115,10 +127,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <span className="h-px w-10 bg-gradient-to-l from-transparent to-cyan-400/80" />
         </div>
 
-        <h1 className="font-display text-5xl font-extrabold tracking-[0.09em] text-white drop-shadow-[0_4px_28px_rgba(34,211,238,0.45)] sm:text-7xl">
-          QUANTUM{' '}
+        <h1 className="font-display text-4xl font-extrabold tracking-[0.08em] text-white drop-shadow-[0_4px_28px_rgba(34,211,238,0.45)] sm:text-6xl lg:text-7xl">
+          QUANTUM&apos;S{' '}
           <span className="bg-gradient-to-r from-cyan-300 via-sky-300 to-fuchsia-400 bg-clip-text text-transparent">
-            FLEET
+            ELITE FLEET
           </span>
         </h1>
 
@@ -127,11 +139,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </p>
 
         {/* Operation Mode Selector */}
-        <div className="mt-6 flex items-center gap-2 rounded-xl border border-cyan-500/25 bg-[#050b18]/90 p-1">
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-cyan-500/25 bg-[#050b18]/90 p-1">
           <button
             type="button"
             onClick={() => onSelectMode('standard')}
-            className={`qf-btn flex items-center gap-2 rounded-lg px-4 py-1.5 font-display text-xs font-bold uppercase tracking-wider ${
+            className={`qf-btn flex items-center gap-2 rounded-lg px-3.5 py-1.5 font-display text-xs font-bold uppercase tracking-wider ${
               selectedMode === 'standard'
                 ? 'border border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
                 : 'border border-transparent text-slate-400 hover:text-slate-200'
@@ -143,14 +155,26 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <button
             type="button"
             onClick={() => onSelectMode('endless')}
-            className={`qf-btn flex items-center gap-2 rounded-lg px-4 py-1.5 font-display text-xs font-bold uppercase tracking-wider ${
+            className={`qf-btn flex items-center gap-2 rounded-lg px-3.5 py-1.5 font-display text-xs font-bold uppercase tracking-wider ${
               selectedMode === 'endless'
                 ? 'border border-fuchsia-400/70 bg-fuchsia-500/20 text-fuchsia-200'
                 : 'border border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
             <InfinityIcon className="h-3.5 w-3.5" />
-            Endless Surge (+15% Score)
+            Endless Surge (+15%)
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectMode('daily')}
+            className={`qf-btn flex items-center gap-2 rounded-lg px-3.5 py-1.5 font-display text-xs font-bold uppercase tracking-wider ${
+              selectedMode === 'daily'
+                ? 'border border-amber-400/75 bg-amber-500/20 text-amber-200'
+                : 'border border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Calendar className="h-3.5 w-3.5" />
+            Daily Op (+30%{dailyDoneToday ? ' · Cleared' : ' · +2 PT'})
           </button>
         </div>
 
@@ -162,11 +186,30 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             className="qf-btn group relative flex items-center gap-3 rounded-xl border border-cyan-300/70 bg-gradient-to-r from-cyan-500 via-sky-500 to-fuchsia-600 px-10 py-3.5 font-display text-lg font-extrabold uppercase tracking-[0.16em] text-white shadow-[0_0_36px_rgba(34,211,238,0.45)] hover:shadow-[0_0_48px_rgba(232,121,249,0.55)]"
           >
             <Play className="h-5 w-5 fill-current" />
-            {selectedMode === 'endless' ? 'Endless Surge Briefing' : 'Mission Briefing'}
+            {selectedMode === 'endless'
+              ? 'Endless Surge Briefing'
+              : selectedMode === 'daily'
+                ? 'Daily Tactical Op Briefing'
+                : 'Mission Briefing'}
           </button>
 
           {/* Secondary Utility Row */}
           <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={onStartTutorial}
+              className={`qf-btn qf-surface flex items-center gap-2 rounded-lg px-4 py-2 font-display text-xs font-bold uppercase tracking-wider ${
+                !profile.tutorialSeen
+                  ? 'border-emerald-400/75 text-emerald-200 shadow-[0_0_20px_rgba(16,185,129,0.28)] hover:border-emerald-300'
+                  : 'text-emerald-200 hover:border-emerald-400/60'
+              }`}
+            >
+              <GraduationCap className="h-3.5 w-3.5 text-emerald-300" />
+              Interactive Tutorial
+              {!profile.tutorialSeen && (
+                <span className="font-mono-num text-[10px] text-amber-300">(+100 XP)</span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => onOpenModal('upgrades')}
@@ -185,6 +228,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             >
               <BarChart3 className="h-3.5 w-3.5 text-cyan-300" />
               Stats &amp; Records
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenModal('weapons')}
+              className="qf-btn qf-surface flex items-center gap-2 rounded-lg px-4 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
+            >
+              <Swords className="h-3.5 w-3.5 text-rose-300" />
+              Weapons Guide
             </button>
             <button
               type="button"
@@ -210,7 +261,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       <footer className="pointer-events-auto flex flex-col items-center justify-between gap-2 border-t border-cyan-500/15 pt-3 text-[11px] text-slate-400 sm:flex-row">
         <div className="flex items-center gap-2 font-medium tracking-wide text-slate-300/85">
           <Award className="h-3.5 w-3.5 text-cyan-400" />
-          <span>WASD Sculpt · Space Counter-Slam · T Stance · 1–6 Ordnance &amp; Defense · Q Auto-Cam · Enter to Play</span>
+          <span>Tap Bottom Grid to drop blocks &amp; place ships · Tap Top Grid to hunt hidden enemy warships</span>
         </div>
         <div className="flex items-center gap-2 text-slate-400">
           <Shield className="h-3.5 w-3.5 text-cyan-500/80" />

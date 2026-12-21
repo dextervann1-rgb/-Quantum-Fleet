@@ -1,5 +1,5 @@
 import { quantumAudio } from './audio';
-import { recordMatch } from './storage';
+import { applyXpGain, awardMedalToProfile, getDailyChallengeInfo, getTodayDateKey, recordMatch, saveProfile } from './storage';
 import {
   ALL_PERKS,
   ActiveTetromino,
@@ -38,9 +38,13 @@ import {
   TETROMINO_SHAPES,
   TILE_STEP,
   TacticalStance,
+  TargetPriority,
   TetrominoKey,
   ThreatWarning,
   TileModifier,
+  TimeScale,
+  TUTORIAL_STEPS,
+  TutorialState,
   VisualEffectEvent,
   getSectorConfig,
   getSkillTierConfig,
@@ -124,6 +128,7 @@ export class QuantumFleetEngine {
   public linesCleared = 0;
 
   public aiMode: AiMode = 'ADAPTIVE';
+  public aiTacticLabel = 'Adaptive Recon';
   public selectedShipId: string | null = null;
   public deployMode: ShipType | null = null;
   public ordnanceMode: OrdnanceType | null = null;
@@ -134,6 +139,8 @@ export class QuantumFleetEngine {
     overdrive: 0,
     stasis: 0,
     barrier: 0,
+    vortex: 0,
+    ion_lance: 0,
   };
   public overdriveTimer = 0;
 
@@ -144,6 +151,7 @@ export class QuantumFleetEngine {
   public activeThreats: ThreatWarning[] = [];
 
   public alertBanner: { text: string; tone: 'cyan' | 'amber' | 'rose' | 'emerald'; timer: number } | null = null;
+  public medalToast: { name: string; rewardText: string; accent: string; timer: number } | null = null;
   public cameraPreset: CameraPreset = 'auto';
   public directorHint: DirectorHint = { focusX: 0, focusZ: 0.8, boardBias: 'balanced', zoomPunch: 0 };
 
@@ -154,6 +162,9 @@ export class QuantumFleetEngine {
   public shakeImpulse = 0;
   public elapsedTime = 0;
   public novaCharge = 0;
+  public timeScale: TimeScale = 1;
+  public coreDamagePulse = 0;
+  public novaFlashPulse = 0;
 
   public visualQueue: VisualEffectEvent[] = [];
   public callouts: FloatingCallout[] = [];
@@ -168,6 +179,13 @@ export class QuantumFleetEngine {
     blocksCountered: 0,
     minesDetonated: 0,
   };
+
+  public tutorialActive = false;
+  public tutorialStepIndex = 0;
+  public tutorialCompleted = false;
+  private tutorialMoved = false;
+  private tutorialRotated = false;
+  private tutorialSonared = false;
 
   public gameOverData: {
     victory: boolean;
@@ -235,10 +253,50 @@ export class QuantumFleetEngine {
     const base = 1 + Math.min(4.5, Math.floor(this.combo / 2) * 0.5);
     const perkMult = this.hasPerk('hyper_multiplier') ? 1.35 : 1.0;
     const upgradeMult = 1 + this.profile.upgrades.score * 0.08;
-    const modeMult = this.mode === 'endless' ? 1.15 : 1.0;
+    const modeMult = this.mode === 'daily' ? 1.3 : this.mode === 'endless' ? 1.15 : 1.0;
     const sectorMult = getSectorConfig(this.sectorId).scoreMult;
     const skillMult = getSkillTierConfig(this.skillTier).scoreMult;
     return Number((base * perkMult * upgradeMult * modeMult * sectorMult * skillMult).toFixed(2));
+  }
+
+  private tryAwardLiveMedal(medalId: string): void {
+    if (this.screen !== 'playing') return;
+    const { profile: updated, medal } = awardMedalToProfile(this.profile, medalId);
+    if (!medal) return;
+    this.profile = updated;
+    this.onProfileUpdated(updated);
+    quantumAudio.playBeaconCollect();
+    this.medalToast = {
+      name: medal.name,
+      rewardText: `+${medal.rewardPt} UPGRADE PT`,
+      accent: medal.accent,
+      timer: 4.2,
+    };
+    this.emitHud();
+  }
+
+  public setTimeScale(scale: TimeScale): void {
+    if (this.screen !== 'playing') return;
+    this.timeScale = scale;
+    quantumAudio.playUiClick();
+    if (scale === 0.5) {
+      this.showAlert('TACTICAL FOCUS 0.5× — PRECISION SLOW-MO ENGAGED', 'cyan', 1.7);
+    } else if (scale === 1.5) {
+      this.showAlert('OVERCLOCK TEMPO 1.5× — ACCELERATED COMBAT', 'amber', 1.7);
+    } else {
+      this.showAlert('STANDARD TEMPO 1.0× RESTORED', 'cyan', 1.3);
+    }
+    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 6) {
+      this.advanceTutorialStep();
+      return;
+    }
+    this.emitHud();
+  }
+
+  public cycleTimeScale(): void {
+    const order: TimeScale[] = [1, 0.5, 1.5];
+    const next = order[(order.indexOf(this.timeScale) + 1) % order.length];
+    this.setTimeScale(next);
   }
 
   public getShipCost(type: ShipType): number {
@@ -257,8 +315,8 @@ export class QuantumFleetEngine {
 
   public getShipUpgradeCost(ship: FleetShip): number {
     const base = ship.tier === 1 ? 32 : 56;
-    const discount = 1 - this.profile.upgrades.deploy * 0.05;
-    return Math.max(20, Math.round(base * discount));
+    const discount = Math.max(0.45, 1 - this.profile.upgrades.deploy * 0.05 - this.profile.upgrades.evolution * 0.08);
+    return Math.max(16, Math.round(base * discount));
   }
 
   public setStance(next: TacticalStance): void {
@@ -272,6 +330,10 @@ export class QuantumFleetEngine {
           ? 'FORTIFY STANCE — +35% ARMOR & +40% AE REGEN'
           : 'BALANCED STANCE — NOMINAL FLEET PARAMETERS';
     this.showAlert(label, next === 'assault' ? 'rose' : next === 'fortify' ? 'emerald' : 'cyan', 2.2);
+    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 6) {
+      this.advanceTutorialStep();
+      return;
+    }
     this.emitHud();
   }
 
@@ -406,6 +468,11 @@ export class QuantumFleetEngine {
     quantumAudio.playBriefingOpen();
     this.mode = selectedMode;
     this.screen = 'briefing';
+    const dailyInfo = this.mode === 'daily' ? getDailyChallengeInfo() : undefined;
+    if (dailyInfo) {
+      this.sectorId = dailyInfo.sectorId;
+      this.skillTier = dailyInfo.skillTier;
+    }
     this.briefing = {
       mode: this.mode,
       sectorId: this.sectorId,
@@ -413,6 +480,7 @@ export class QuantumFleetEngine {
       doctrineId: this.doctrineId,
       objectives: this.generateBriefingObjectives(this.sectorId, this.skillTier),
       warshipBlueprint: WARSHIP_BLUEPRINT.map((w) => ({ ...w })),
+      dailyInfo,
     };
     this.emitHud();
   }
@@ -428,14 +496,21 @@ export class QuantumFleetEngine {
     let regenObjectives = Boolean(patch.rerollObjectives);
     if (patch.mode && patch.mode !== this.mode) {
       this.mode = patch.mode;
-    }
-    if (patch.sectorId && patch.sectorId !== this.sectorId) {
-      this.sectorId = patch.sectorId;
       regenObjectives = true;
     }
-    if (patch.skillTier && patch.skillTier !== this.skillTier) {
-      this.skillTier = patch.skillTier;
-      regenObjectives = true;
+    const dailyInfo = this.mode === 'daily' ? getDailyChallengeInfo() : undefined;
+    if (dailyInfo) {
+      this.sectorId = dailyInfo.sectorId;
+      this.skillTier = dailyInfo.skillTier;
+    } else {
+      if (patch.sectorId && patch.sectorId !== this.sectorId) {
+        this.sectorId = patch.sectorId;
+        regenObjectives = true;
+      }
+      if (patch.skillTier && patch.skillTier !== this.skillTier) {
+        this.skillTier = patch.skillTier;
+        regenObjectives = true;
+      }
     }
     if (patch.doctrineId) {
       this.doctrineId = patch.doctrineId;
@@ -453,6 +528,7 @@ export class QuantumFleetEngine {
       doctrineId: this.doctrineId,
       objectives,
       warshipBlueprint: WARSHIP_BLUEPRINT.map((w) => ({ ...w })),
+      dailyInfo,
     };
     this.emitHud();
   }
@@ -538,6 +614,8 @@ export class QuantumFleetEngine {
     this.skillTier = selectedSkill;
     this.doctrineId = selectedDoctrine;
     this.briefing = null;
+    this.tutorialActive = false;
+    this.tutorialCompleted = false;
 
     quantumAudio.unlock();
     quantumAudio.setCombatState(true);
@@ -574,11 +652,21 @@ export class QuantumFleetEngine {
     this.ae = 105 + this.profile.upgrades.ae * 14 + masteryStartAe + doctrineAe;
 
     this.aiMode = 'ADAPTIVE';
+    this.aiTacticLabel = 'Adaptive Recon';
     this.selectedShipId = null;
     this.deployMode = null;
     this.ordnanceMode = null;
     this.legalMoves = [];
-    this.ordnanceCooldowns = { sonar: 0, strike: 0, barrage: 0, overdrive: 0, stasis: 0, barrier: 0 };
+    this.ordnanceCooldowns = {
+      sonar: 0,
+      strike: 0,
+      barrage: 0,
+      overdrive: 0,
+      stasis: 0,
+      barrier: 0,
+      vortex: 0,
+      ion_lance: 0,
+    };
     this.overdriveTimer = 0;
 
     this.activePerks = [];
@@ -593,6 +681,10 @@ export class QuantumFleetEngine {
     this.hitstopTimer = 0;
     this.shakeImpulse = 0;
     this.novaCharge = 20;
+    this.timeScale = 1;
+    this.coreDamagePulse = 0;
+    this.novaFlashPulse = 0;
+    this.medalToast = null;
     this.crossfireMap.clear();
     this.directorHint = { focusX: 0, focusZ: 0.8, boardBias: 'balanced', zoomPunch: 0.35 };
 
@@ -676,7 +768,182 @@ export class QuantumFleetEngine {
     this.emitHud();
   }
 
+  public startTutorial(): void {
+    this.startNewMatch('standard', 'cobalt_nebula', 'cadet', 'vanguard');
+    this.tutorialActive = true;
+    this.tutorialStepIndex = 0;
+    this.tutorialCompleted = false;
+    this.tutorialMoved = false;
+    this.tutorialRotated = false;
+    this.tutorialSonared = false;
+    this.ae = Math.max(this.ae, 195);
+    this.novaCharge = 25;
+    this.objectives = [];
+    this.aiTacticLabel = 'Flight School';
+    this.phase = 'BUILD';
+    this.phaseTime = PHASE_DURATIONS.BUILD;
+    this.prepareTutorialStep(0);
+    this.showAlert('TACTICAL FLIGHT SCHOOL ONLINE — FOLLOW THE LIVE GUIDE!', 'cyan', 3.4);
+    this.emitHud();
+  }
+
+  public advanceTutorialStep(): void {
+    if (!this.tutorialActive || this.tutorialCompleted) return;
+    if (this.tutorialStepIndex + 1 >= TUTORIAL_STEPS.length) {
+      this.completeTutorial();
+      return;
+    }
+    this.tutorialStepIndex += 1;
+    quantumAudio.playBeaconCollect();
+    this.prepareTutorialStep(this.tutorialStepIndex);
+    this.emitHud();
+  }
+
+  public exitTutorial(launchCampaign = false): void {
+    this.tutorialActive = false;
+    this.tutorialCompleted = false;
+    this.timeScale = 1;
+    if (launchCampaign) {
+      this.openBriefing('standard');
+    } else {
+      this.returnToTitle();
+    }
+  }
+
+  private completeTutorial(): void {
+    if (this.tutorialCompleted) return;
+    this.tutorialCompleted = true;
+    this.timeScale = 1;
+    quantumAudio.playVictory();
+    const firstClear = !this.profile.tutorialSeen;
+    if (firstClear) {
+      const { profile: xpProfile } = applyXpGain(this.profile, 100);
+      const updated: PlayerProfile = { ...xpProfile, tutorialSeen: true };
+      saveProfile(updated);
+      this.profile = updated;
+      this.onProfileUpdated(updated);
+    }
+    this.showAlert(
+      firstClear
+        ? 'FLIGHT SCHOOL COMPLETE! +100 ADMIRAL XP AWARDED — READY FOR CAMPAIGN!'
+        : 'FLIGHT SCHOOL COMPLETE — READY FOR LIVE COMMAND!',
+      'emerald',
+      4.5
+    );
+    this.emitHud();
+  }
+
+  private prepareTutorialStep(idx: number): void {
+    const step = TUTORIAL_STEPS[idx];
+    if (!step) return;
+    this.ae = Math.max(this.ae, 185);
+    (Object.keys(this.ordnanceCooldowns) as OrdnanceType[]).forEach((k) => {
+      this.ordnanceCooldowns[k] = 0;
+    });
+
+    if (step.id === 'move_rotate') {
+      this.tutorialMoved = false;
+      this.tutorialRotated = false;
+      if (this.activePiece.key === 'O') {
+        this.activePiece = {
+          key: 'T',
+          cells: TETROMINO_SHAPES.T.map(([dx, dz]) => [dx, dz] as [number, number]),
+          x: 3,
+          z: 3,
+          rotation: 0,
+        };
+      }
+    } else if (step.id === 'deploy') {
+      this.deployMode = null;
+      this.ordnanceMode = null;
+      if (this.creeps.length < 2) {
+        this.spawnCreep(0, 'drone', 2);
+        this.spawnCreep(-0.5, 'raider', 5);
+      }
+    } else if (step.id === 'command_ship') {
+      const combatShip = this.ships.find((s) => s.type !== 'core');
+      if (combatShip) {
+        this.selectedShipId = combatShip.id;
+        this.legalMoves = this.computeLegalMoves(combatShip);
+      }
+      if (this.creeps.length < 1) {
+        this.spawnCreep(0, 'raider', 3);
+      }
+    } else if (step.id === 'defense_combo') {
+      this.selectedShipId = null;
+      this.legalMoves = [];
+      const targetShip = this.ships.find((s) => s.type !== 'core') || this.ships[0];
+      const lx = targetShip ? targetShip.x : 3;
+      const lz = targetShip ? targetShip.z : 4;
+      this.obstacles.push({
+        id: this.nextId('lock'),
+        kind: 'enemy_lock',
+        x: lx,
+        z: lz,
+        vx: 0,
+        vz: 0,
+        hp: 1,
+        maxHp: 1,
+        radius: 0.6,
+        timer: 0.3,
+        maxTimer: 9.0,
+        telegraph: 9.0,
+        lane: lx,
+        hitFlash: 0,
+        triggered: false,
+      });
+      quantumAudio.playThreatLock();
+      this.spawnCreep(0, 'raider', 2);
+      this.spawnCreep(-0.4, 'drone', 4);
+      this.showAlert('CRIMSON ORBITAL LOCK INCOMING — DROP BARRIER [6] ON THE GLOWING TILE!', 'rose', 3.4);
+    } else if (step.id === 'sonar_strike') {
+      this.tutorialSonared = false;
+      this.selectedShipId = null;
+      this.legalMoves = [];
+      this.deployMode = null;
+      this.ordnanceMode = null;
+    } else if (step.id === 'tempo_stance') {
+      if (this.creeps.length < 2) {
+        this.spawnCreep(0, 'raider', 3);
+        this.spawnCreep(-0.5, 'drone', 5);
+      }
+    } else if (step.id === 'nova') {
+      this.novaCharge = 100;
+      this.spawnCreep(0, 'raider', 1);
+      this.spawnCreep(-0.3, 'raider', 4);
+      this.spawnCreep(-0.6, 'drone', 6);
+      this.spawnAsteroid();
+      this.showAlert('SOVEREIGN QUANTUM NOVA 100% CHARGED — PRESS [X] TO DETONATE!', 'amber', 3.8);
+    }
+  }
+
+  private getTutorialSnapshot(): TutorialState | null {
+    if (!this.tutorialActive) return null;
+    const clampedIdx = Math.min(this.tutorialStepIndex, TUTORIAL_STEPS.length - 1);
+    const step = TUTORIAL_STEPS[clampedIdx];
+    let subProgress: string | undefined;
+    if (!this.tutorialCompleted) {
+      if (step.id === 'move_rotate') {
+        subProgress = `${this.tutorialMoved ? 'Move ✓' : 'Move [WASD / Click]'} · ${this.tutorialRotated ? 'Rotate ✓' : 'Rotate [R]'}`;
+      } else if (step.id === 'sonar_strike') {
+        subProgress = this.tutorialSonared
+          ? 'Sonar Scan ✓ · Now Strike Glowing Cyan Contact [2]!'
+          : '1. Arm Sonar [1] & Click Upper Grid · 2. Strike Contact [2]';
+      }
+    }
+    return {
+      active: true,
+      stepIndex: clampedIdx,
+      totalSteps: TUTORIAL_STEPS.length,
+      completed: this.tutorialCompleted,
+      step,
+      subProgress,
+    };
+  }
+
   public returnToTitle(): void {
+    this.tutorialActive = false;
+    this.tutorialCompleted = false;
     this.screen = 'title';
     this.briefing = null;
     this.pendingPerkChoices = null;
@@ -820,11 +1087,13 @@ export class QuantumFleetEngine {
       tier: 1,
       isFocusFire: false,
       carrierLinked: false,
+      targetPriority: 'auto',
     };
   }
 
   private refreshCarrierLinks(): void {
     const core = this.ships.find((s) => s.type === 'core');
+    const linkRange = core && core.tier >= 2 ? 2 : 1;
     for (const s of this.ships) {
       if (!core || s.type === 'core') {
         s.carrierLinked = false;
@@ -832,7 +1101,7 @@ export class QuantumFleetEngine {
         const dx = Math.abs(s.x - core.x);
         const dz = Math.abs(s.z - core.z);
         const onRelay = this.playerGrid[s.z]?.[s.x]?.modifier === 'relay';
-        s.carrierLinked = (dx <= 1 && dz <= 1) || onRelay;
+        s.carrierLinked = (dx <= linkRange && dz <= linkRange) || onRelay;
       }
     }
   }
@@ -918,6 +1187,11 @@ export class QuantumFleetEngine {
       this.activePiece.x = nextX;
       this.activePiece.z = nextZ;
       quantumAudio.playMove();
+      if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 0) {
+        this.tutorialMoved = true;
+        if (this.tutorialRotated) this.advanceTutorialStep();
+        else this.emitHud();
+      }
     }
   }
 
@@ -926,6 +1200,11 @@ export class QuantumFleetEngine {
     this.activePiece.x = gx;
     this.activePiece.z = gz;
     this.clampActivePiece();
+    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 0) {
+      this.tutorialMoved = true;
+      if (this.tutorialRotated) this.advanceTutorialStep();
+      else this.emitHud();
+    }
   }
 
   public rotateActivePiece(): void {
@@ -935,6 +1214,11 @@ export class QuantumFleetEngine {
     this.activePiece.rotation = (this.activePiece.rotation + 1) % 4;
     this.clampActivePiece();
     quantumAudio.playRotate();
+    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 0) {
+      this.tutorialRotated = true;
+      if (this.tutorialMoved) this.advanceTutorialStep();
+      else this.emitHud();
+    }
   }
 
   public slamActivePiece(): void {
@@ -995,6 +1279,9 @@ export class QuantumFleetEngine {
       this.hitstopTimer = 0.048;
       this.directorHint.zoomPunch = 0.45;
       this.matchStats.perfectCounters += 1;
+      if (this.matchStats.perfectCounters >= 3) {
+        this.tryAwardLiveMedal('medal_perfect_slam');
+      }
     }
     quantumAudio.playSlam(perfectCounter);
 
@@ -1002,10 +1289,27 @@ export class QuantumFleetEngine {
       const slamAe = 7 + raisedCount * 2 + bonusAe;
       this.ae = Math.min(this.getMaxAe(), this.ae + slamAe);
       this.awardScore(48 * raisedCount, 'tectonic', cx, cy + 1.1, cz, `+${slamAe} AE`, '#38bdf8', false);
+
+      // Tectonic Reactive Armor perk: slamming terrain shields ships within 2 tiles & repairs +1 HP!
+      if (this.hasPerk('tectonic_bastion')) {
+        for (const s of this.ships) {
+          if (Math.hypot(s.x - this.activePiece.x, s.z - this.activePiece.z) <= 2.3) {
+            s.shieldTimer = Math.max(s.shieldTimer, 2.5);
+            if (s.hp < s.maxHp) {
+              s.hp = Math.min(s.maxHp, s.hp + 1);
+              if (s.type === 'core') this.coreHp = Math.ceil(s.hp);
+            }
+          }
+        }
+      }
     }
 
     this.checkLineClears();
     this.spawnNextPiece();
+    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 1) {
+      this.advanceTutorialStep();
+      return;
+    }
     this.emitHud();
   }
 
@@ -1090,7 +1394,7 @@ export class QuantumFleetEngine {
     this.updateObjective('obj_clear', totalCleared);
 
     if (this.linesCleared >= LINES_TARGET) {
-      if (this.mode === 'standard') {
+      if (this.mode === 'standard' || this.mode === 'daily') {
         this.endMatch(true, 'Quantum Overload achieved — tectonic resonance shattered the enemy armada!');
         return;
       } else {
@@ -1105,7 +1409,7 @@ export class QuantumFleetEngine {
       }
     }
 
-    if (this.activePerks.length < 5 && !this.pendingPerkChoices) {
+    if (this.activePerks.length < 6 && !this.pendingPerkChoices) {
       const available = ALL_PERKS.filter((p) => !this.hasPerk(p.id));
       if (available.length > 0) {
         const shuffled = [...available].sort(() => Math.random() - 0.5);
@@ -1158,6 +1462,23 @@ export class QuantumFleetEngine {
     }
     quantumAudio.playUiClick();
     this.emitHud();
+  }
+
+  /**
+   * Cancels any armed deploy mode, ordnance targeting, or active ship selection.
+   * Returns true if a mode was cleared (used by Esc & right-click before pausing).
+   */
+  public cancelActiveModes(): boolean {
+    if (this.deployMode || this.ordnanceMode || this.selectedShipId) {
+      this.deployMode = null;
+      this.ordnanceMode = null;
+      this.selectedShipId = null;
+      this.legalMoves = [];
+      quantumAudio.playUiClick();
+      this.emitHud();
+      return true;
+    }
+    return false;
   }
 
   public triggerAegisOverdrive(): void {
@@ -1234,13 +1555,15 @@ export class QuantumFleetEngine {
     }
     this.ae -= cost;
     ship.tier += 1;
-    ship.damage = Number((ship.damage * 1.32).toFixed(2));
+    const evoMult = 1.32 + this.profile.upgrades.evolution * 0.08;
+    ship.damage = Number((ship.damage * evoMult).toFixed(2));
     ship.fireRate = Number((ship.fireRate * 0.87).toFixed(2));
     ship.maxHp += 2;
     ship.hp = Math.min(ship.maxHp, ship.hp + 2);
     if (ship.type === 'core') {
       this.coreMaxHp = ship.maxHp;
       this.coreHp = ship.hp;
+      this.refreshCarrierLinks();
     }
     ship.shieldTimer = Math.max(ship.shieldTimer, 4.5 + this.profile.upgrades.shield * 1.2);
     this.shipsUpgradedCount += 1;
@@ -1250,8 +1573,55 @@ export class QuantumFleetEngine {
     this.visualQueue.push({ kind: 'shockwave', pos: [wx, wy + 0.35, wz], color: 0xfbbf24, radius: 2.0 });
     this.visualQueue.push({ kind: 'beacon_collect', pos: [wx, wy + 0.5, wz] });
     quantumAudio.playOverdrive();
-    this.awardScore(240 * ship.tier, 'fleet', wx, wy + 1.2, wz, `UPGRADED MK ${ship.tier}!`, '#fbbf24', true);
-    this.showAlert(`${SHIP_SPECS[ship.type].shortName.toUpperCase()} UPGRADED TO MK ${ship.tier}!`, 'emerald', 2.4);
+    const evoTag = ship.tier === 2 ? 'MK II EVOLUTION ONLINE!' : 'MK III APEX EXECUTION ONLINE!';
+    this.awardScore(240 * ship.tier, 'fleet', wx, wy + 1.2, wz, evoTag, '#fbbf24', true);
+    this.showAlert(`${SHIP_SPECS[ship.type].shortName.toUpperCase()} → MK ${ship.tier} · ${evoTag}`, 'emerald', 2.8);
+    if (ship.tier >= 3) {
+      this.tryAwardLiveMedal('medal_mk3_flagship');
+    }
+    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 3) {
+      this.advanceTutorialStep();
+      return;
+    }
+    this.emitHud();
+  }
+
+  public cycleSelectedShipTarget(): void {
+    if (!this.selectedShipId || this.screen !== 'playing') return;
+    const ship = this.ships.find((s) => s.id === this.selectedShipId);
+    if (!ship) return;
+    const order: TargetPriority[] = ['auto', 'heavy', 'front'];
+    const next = order[(order.indexOf(ship.targetPriority) + 1) % order.length];
+    ship.targetPriority = next;
+    quantumAudio.playUiClick();
+    const label = next === 'heavy' ? 'HEAVY / BOSS' : next === 'front' ? 'FRONTLINE' : 'AUTO';
+    this.showAlert(`${SHIP_SPECS[ship.type].shortName.toUpperCase()} TARGETING: ${label}`, 'cyan', 1.6);
+    this.emitHud();
+  }
+
+  public getShipSalvageRefund(ship: FleetShip): number {
+    if (ship.type === 'core') return 0;
+    const baseInvest = this.getShipCost(ship.type) + (ship.tier - 1) * 45;
+    return Math.round(baseInvest * 0.65);
+  }
+
+  public salvageSelectedShip(): void {
+    if (!this.selectedShipId || this.screen !== 'playing') return;
+    const idx = this.ships.findIndex((s) => s.id === this.selectedShipId);
+    if (idx === -1) return;
+    const ship = this.ships[idx];
+    if (ship.type === 'core') return;
+    const refund = this.getShipSalvageRefund(ship);
+    const lv = this.playerGrid[ship.z]?.[ship.x]?.level ?? 0;
+    const [wx, wy, wz] = gridToWorld('player', ship.x, ship.z, lv);
+    this.ships.splice(idx, 1);
+    this.selectedShipId = null;
+    this.legalMoves = [];
+    this.ae = Math.min(this.getMaxAe(), this.ae + refund);
+    this.refreshCarrierLinks();
+    this.visualQueue.push({ kind: 'shockwave', pos: [wx, wy + 0.3, wz], color: 0x38bdf8, radius: 1.5 });
+    quantumAudio.playBeaconCollect();
+    this.showAlert(`${SHIP_SPECS[ship.type].shortName.toUpperCase()} SALVAGED (+${refund} AE RECOVERED)`, 'cyan', 2.0);
     this.emitHud();
   }
 
@@ -1265,10 +1635,16 @@ export class QuantumFleetEngine {
     }
 
     if (board === 'enemy') {
+      const cell = this.enemyGrid[gz][gx];
+      if (cell.state === 'hit' || cell.state === 'miss') {
+        this.showAlert('TILE ALREADY RESOLVED — TARGET AN UNKNOWN OR SONAR-PINGED TILE', 'amber', 1.7);
+        return;
+      }
       if (this.ordnanceCooldowns.strike <= 0 && this.ae >= ORDNANCE_SPECS.strike.cost) {
         this.fireOrdnance('strike', 'enemy', gx, gz);
       } else {
-        this.showAlert('USE SONAR (1), STRIKE (2), OR BARRAGE (3) ON ENEMY GRID', 'cyan', 2.0);
+        const wait = this.ordnanceCooldowns.strike > 0 ? ` (${this.ordnanceCooldowns.strike.toFixed(1)}s CD)` : '';
+        this.showAlert(`STRIKE UNAVAILABLE${wait} — USE SONAR (1), BARRAGE (3) OR ION LANCE (8)`, 'cyan', 2.0);
       }
       return;
     }
@@ -1297,9 +1673,72 @@ export class QuantumFleetEngine {
 
     this.selectedShipId = null;
     this.legalMoves = [];
+
+    // Intuitive Tap-to-Drop: tapping a tile already under your glowing block drops it immediately!
+    const alreadyCovered = this.activePiece.cells.some(
+      ([dx, dz]) => this.activePiece.x + dx === gx && this.activePiece.z + dz === gz
+    );
+    const waitingForRotate = this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 0;
+    if (alreadyCovered && !waitingForRotate) {
+      this.slamActivePiece();
+      return;
+    }
+
     this.setPieceCenter(gx, gz);
     quantumAudio.playMove();
     this.emitHud();
+  }
+
+  /**
+   * 1-Tap Smart Counter: instantly defends the top active threat (drops Barrier Dome on a flashing red Orbital Lock
+   * or snaps & slams an incoming Plasma Asteroid) so players can react cleanly without wrestling hotkeys.
+   */
+  public quickCounterThreat(): boolean {
+    if (this.screen !== 'playing' || this.pendingPerkChoices) return false;
+    const lock = this.obstacles.find((o) => o.kind === 'enemy_lock');
+    if (lock) {
+      const tx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(lock.x)));
+      const tz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(lock.z)));
+      if (this.ordnanceCooldowns.barrier <= 0 && this.ae >= ORDNANCE_SPECS.barrier.cost) {
+        this.fireOrdnance('barrier', 'player', tx, tz);
+        return true;
+      }
+      this.setOrdnanceMode('barrier');
+      return true;
+    }
+    const asteroid = this.obstacles.find((o) => o.kind === 'asteroid' && o.telegraph <= 0.35);
+    if (asteroid) {
+      const ax = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(asteroid.x)));
+      const az = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(asteroid.z)));
+      this.setPieceCenter(ax, az);
+      this.slamActivePiece();
+      return true;
+    }
+    return false;
+  }
+
+  public getQuickUpgradeCandidate(): { shipId: string; name: string; nextTier: number; cost: number } | null {
+    const candidates = this.ships
+      .filter((s) => s.tier < 3)
+      .sort((a, b) => {
+        if (a.type === 'core' && b.type !== 'core') return 1;
+        if (b.type === 'core' && a.type !== 'core') return -1;
+        return a.tier - b.tier;
+      });
+    for (const s of candidates) {
+      const cost = this.getShipUpgradeCost(s);
+      if (this.ae >= cost) {
+        return { shipId: s.id, name: SHIP_SPECS[s.type].shortName, nextTier: s.tier + 1, cost };
+      }
+    }
+    return null;
+  }
+
+  public quickUpgradeBestShip(): void {
+    const cand = this.getQuickUpgradeCandidate();
+    if (!cand) return;
+    this.selectedShipId = cand.shipId;
+    this.upgradeSelectedShip();
   }
 
   private tryDeployShip(type: ShipType, gx: number, gz: number): void {
@@ -1340,6 +1779,10 @@ export class QuantumFleetEngine {
     }
 
     this.tryCollectFieldPickupAt(gx, gz);
+    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 2) {
+      this.advanceTutorialStep();
+      return;
+    }
     this.emitHud();
   }
 
@@ -1376,7 +1819,7 @@ export class QuantumFleetEngine {
           : ship.type === 'cruiser'
             ? [[1, 1], [1, -1], [-1, 1], [-1, -1]]
             : [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
-      const maxSteps = ship.type === 'dreadnought' ? 5 : 4;
+      const maxSteps = ship.type === 'dreadnought' ? 5 : ship.type === 'arc_weaver' ? 2 : 4;
       for (const [dx, dz] of dirs) {
         for (let step = 1; step <= maxSteps; step++) {
           const nx = ship.x + dx * step;
@@ -1400,6 +1843,10 @@ export class QuantumFleetEngine {
     this.legalMoves = this.computeLegalMoves(ship);
     quantumAudio.playShipMove();
     this.tryCollectFieldPickupAt(gx, gz);
+    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 3) {
+      this.advanceTutorialStep();
+      return;
+    }
     this.emitHud();
   }
 
@@ -1421,6 +1868,15 @@ export class QuantumFleetEngine {
     if (spec.targetBoard === 'player' && board !== 'player') {
       this.showAlert(`TARGET YOUR LOWER ALLIED GRID FOR ${spec.name.toUpperCase()}`, 'cyan', 2.0);
       return;
+    }
+
+    // Prevent wasting Aether & cooldown by accidentally striking an already-resolved Enemy tile
+    if (type === 'strike' && board === 'enemy') {
+      const targetCell = this.enemyGrid[gz][gx];
+      if (targetCell.state === 'hit' || targetCell.state === 'miss') {
+        this.showAlert('TILE ALREADY RESOLVED — TARGET AN UNKNOWN OR SONAR-PINGED TILE!', 'amber', 1.8);
+        return;
+      }
     }
 
     this.ae -= spec.cost;
@@ -1445,6 +1901,18 @@ export class QuantumFleetEngine {
           }
         }
       }
+      if (contacts === 0 && this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 5) {
+        // Guarantee a live glowing cyan contact during Flight School so the player immediately practices Orbital Strike
+        for (const w of this.enemyWarships) {
+          const seg = w.cells.find((c) => !c.hit && this.enemyGrid[c.z][c.x].state === 'unknown');
+          if (seg) {
+            this.enemyGrid[seg.z][seg.x].state = 'sonar';
+            this.enemyGrid[seg.z][seg.x].sonarTimer = 18;
+            contacts = 1;
+            break;
+          }
+        }
+      }
       const [wx, wy, wz] = gridToWorld('enemy', gx, gz, 0.3);
       this.visualQueue.push({ kind: 'sonar', pos: [wx, wy, wz], radius: 2.4 });
       quantumAudio.playSonar();
@@ -1455,6 +1923,9 @@ export class QuantumFleetEngine {
       );
       if (contacts > 0) {
         this.awardScore(140 * contacts, 'fleet', wx, wy + 1.2, wz, `SONAR LOCK ×${contacts}`, '#22d3ee', false);
+      }
+      if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 5) {
+        this.tutorialSonared = true;
       }
     } else if (type === 'strike') {
       const wasHit = this.resolveEnemyStrike(gx, gz);
@@ -1483,20 +1954,34 @@ export class QuantumFleetEngine {
       }
 
       if (board === 'player') {
+        const ordnanceMult = 1 + this.profile.upgrades.ordnance * 0.12;
+        let barrageHits = 0;
         for (let i = this.obstacles.length - 1; i >= 0; i--) {
           const obs = this.obstacles[i];
           if (obs.kind === 'asteroid' && Math.abs(obs.x - gx) <= 1.75 && Math.abs(obs.z - gz) <= 1.75) {
             this.shatterAsteroid(obs, i, false);
+            barrageHits++;
           } else if (obs.kind === 'warp_mine' && Math.abs(obs.x - gx) <= 1.75 && Math.abs(obs.z - gz) <= 1.75) {
             this.detonateWarpMine(obs, i);
+            barrageHits++;
           }
         }
         for (const creep of this.creeps) {
           if (Math.abs(creep.x - gx) <= 1.75 && Math.abs(creep.z - gz) <= 1.75) {
-            this.applyDamageToCreep(creep, 7.2, true);
+            const inVortex = this.isCreepInVortex(creep);
+            const comboMult = inVortex ? 1.3 : 1.0;
+            this.applyDamageToCreep(creep, 7.2 * ordnanceMult * comboMult, true);
             creep.stunTimer = Math.max(creep.stunTimer, 2.0);
             creep.hitFlash = 0.35;
+            if (inVortex) {
+              const [vwx, vwy, vwz] = gridToWorld('player', creep.x, creep.z, 1);
+              this.awardScore(75, 'combat', vwx, vwy + 1.15, vwz, 'VORTEX OVERLOAD +30%!', '#c084fc', false);
+            }
+            barrageHits++;
           }
+        }
+        if (this.profile.upgrades.ordnance >= 5 && barrageHits > 0) {
+          this.ae = Math.min(this.getMaxAe(), this.ae + Math.round(spec.cost * 0.15));
         }
       }
 
@@ -1554,9 +2039,127 @@ export class QuantumFleetEngine {
       this.visualQueue.push({ kind: 'barrier_cast', pos: [wx, wy + 0.3, wz] });
       quantumAudio.playBarrier();
       this.showAlert('HARD-LIGHT AEGIS BARRIER DEPLOYED — BLOCKS LOCKS, SWEEPS & ASTEROIDS', 'emerald', 2.5);
+    } else if (type === 'vortex') {
+      const dur = 4.6 + this.profile.upgrades.stasis * 0.4;
+      const ordnanceMult = 1 + this.profile.upgrades.ordnance * 0.12;
+      this.obstacles.push({
+        id: this.nextId('vortex'),
+        kind: 'vortex_field',
+        x: gx,
+        z: gz,
+        vx: 0,
+        vz: 0,
+        hp: 999,
+        maxHp: 999,
+        radius: 2.65,
+        timer: dur,
+        maxTimer: dur,
+        telegraph: 0,
+        lane: gx,
+        hitFlash: 0,
+        triggered: false,
+      });
+      // Initial EMP Shield-Strip implosion burst!
+      let pulled = 0;
+      for (const c of this.creeps) {
+        if (c.hp <= 0) continue;
+        if (Math.hypot(c.x - gx, c.z - gz) <= 2.7) {
+          c.shield = Math.max(0, c.shield - 4.5 * ordnanceMult);
+          this.applyDamageToCreep(c, 3.0 * ordnanceMult, true);
+          c.stunTimer = Math.max(c.stunTimer, 0.9);
+          c.hitFlash = 0.35;
+          pulled++;
+        }
+      }
+      if (this.profile.upgrades.ordnance >= 5 && pulled > 0) {
+        this.ae = Math.min(this.getMaxAe(), this.ae + Math.round(spec.cost * 0.15));
+      }
+      const [wx, wy, wz] = gridToWorld('player', gx, gz, this.playerGrid[gz][gx].level);
+      this.visualQueue.push({ kind: 'shockwave', pos: [wx, wy + 0.35, wz], color: 0xc084fc, radius: 4.0 });
+      this.visualQueue.push({ kind: 'explosion', pos: [wx, wy + 0.5, wz], color: 0x22d3ee, scale: 1.35, count: 22 });
+      quantumAudio.playStasis();
+      this.addShake(0.32);
+      this.showAlert(`EMP SINGULARITY VORTEX ACTIVE (${dur.toFixed(1)}s) — PULLING RAIDERS & STRIPPING SHIELDS!`, 'cyan', 2.6);
+    } else if (type === 'ion_lance') {
+      const ordnanceMult = 1 + this.profile.upgrades.ordnance * 0.12;
+      if (board === 'enemy') {
+        let hits = 0;
+        const zMin = Math.max(0, gz - 1);
+        const zMax = Math.min(GRID_SIZE - 1, gz + 1);
+        for (let nz = zMin; nz <= zMax; nz++) {
+          if (this.resolveEnemyStrike(gx, nz, true)) hits++;
+        }
+        const [laneX, , zStart] = gridToWorld('enemy', gx, zMin, 0.3);
+        const [, , zEnd] = gridToWorld('enemy', gx, zMax, 0.3);
+        this.visualQueue.push({ kind: 'ion_column', board: 'enemy', laneX, zStart, zEnd, color: 0x38bdf8 });
+        if (this.profile.upgrades.ordnance >= 5 && hits > 0) {
+          this.ae = Math.min(this.getMaxAe(), this.ae + Math.round(spec.cost * 0.15));
+        }
+        this.showAlert(
+          hits > 0 ? `ORBITAL ION LANCE PIERCED ${hits} ENEMY HULL SEGMENT${hits > 1 ? 'S' : ''}!` : 'ORBITAL ION LANCE SWEPT ENEMY COLUMN',
+          hits > 0 ? 'emerald' : 'cyan',
+          2.4
+        );
+      } else {
+        let targetsHit = 0;
+        for (const c of this.creeps) {
+          if (c.hp <= 0) continue;
+          if (Math.abs(c.x - gx) <= 0.95) {
+            c.shield = 0;
+            const shatter = this.isCreepChilled(c);
+            this.applyDamageToCreep(c, 10.5 * ordnanceMult * (shatter ? 1.35 : 1.0), true);
+            c.vulnTimer = Math.max(c.vulnTimer, 3.5);
+            c.hitFlash = 0.4;
+            if (shatter) {
+              const [swx, swy, swz] = gridToWorld('player', c.x, c.z, 1);
+              this.awardScore(85, 'combat', swx, swy + 1.2, swz, 'CRYO-SHATTER +35%!', '#38bdf8', false);
+            }
+            targetsHit++;
+          }
+        }
+        for (let i = this.obstacles.length - 1; i >= 0; i--) {
+          const obs = this.obstacles[i];
+          if (obs.kind === 'asteroid' && Math.abs(obs.x - gx) <= 1.05) {
+            this.shatterAsteroid(obs, i, true);
+            targetsHit++;
+          } else if (obs.kind === 'warp_mine' && Math.abs(obs.x - gx) <= 1.05) {
+            this.detonateWarpMine(obs, i);
+            targetsHit++;
+          }
+        }
+        const [laneX, , zStart] = gridToWorld('player', gx, -0.4, 0.3);
+        const [, , zEnd] = gridToWorld('player', gx, GRID_SIZE - 0.3, 0.3);
+        this.visualQueue.push({ kind: 'ion_column', board: 'player', laneX, zStart, zEnd, color: 0x38bdf8 });
+        if (this.profile.upgrades.ordnance >= 5 && targetsHit > 0) {
+          this.ae = Math.min(this.getMaxAe(), this.ae + Math.round(spec.cost * 0.15));
+        }
+        this.showAlert(
+          `ORBITAL ION LANCE SLICED COLUMN ${String.fromCharCode(65 + gx)} (${targetsHit} TARGETS HIT)!`,
+          'cyan',
+          2.4
+        );
+      }
+      quantumAudio.playBarrage();
+      this.hitstopTimer = 0.048;
+      this.directorHint.zoomPunch = 0.52;
+      this.addShake(0.5);
     }
 
     this.ordnanceMode = null;
+    if (this.tutorialActive && !this.tutorialCompleted) {
+      if (this.tutorialStepIndex === 4 && (type === 'barrier' || type === 'stasis' || type === 'vortex')) {
+        this.advanceTutorialStep();
+        return;
+      }
+      if (
+        this.tutorialStepIndex === 5 &&
+        board === 'enemy' &&
+        (type === 'strike' || type === 'barrage' || type === 'ion_lance')
+      ) {
+        this.advanceTutorialStep();
+        return;
+      }
+    }
     this.emitHud();
   }
 
@@ -1626,7 +2229,7 @@ export class QuantumFleetEngine {
 
       const remaining = this.getEnemySegmentsLeft();
       if (remaining === 0) {
-        if (this.mode === 'standard') {
+        if (this.mode === 'standard' || this.mode === 'daily') {
           this.endMatch(true, 'Total Fleet Annihilation — every enemy warship in the sector was destroyed!');
         } else {
           this.awardScore(3400, 'fleet', wx, wy + 1.8, wz, 'ARMADA WIPED! NEW FLEET INBOUND', '#fbbf24', true);
@@ -1732,10 +2335,11 @@ export class QuantumFleetEngine {
     }
 
     // 3. Strip all Void Shields and blast every active raider & boss!
+    const novaDmg = 9.5 * (1 + this.profile.upgrades.ordnance * 0.12);
     for (const c of this.creeps) {
       if (c.hp <= 0) continue;
       c.shield = 0;
-      this.applyDamageToCreep(c, 9.5, true);
+      this.applyDamageToCreep(c, novaDmg, true);
       c.stunTimer = Math.max(c.stunTimer, 2.5);
       c.hitFlash = 0.5;
     }
@@ -1755,7 +2359,12 @@ export class QuantumFleetEngine {
       }
     }
 
+    this.novaFlashPulse = 1.0;
     this.incrementCombo(3);
+    if (this.matchStats.blocksCountered >= 3) {
+      this.tryAwardLiveMedal('medal_aegis_bastion');
+    }
+    this.tryAwardLiveMedal('medal_nova_architect');
     this.awardScore(
       1150 + clearedHazards * 140,
       'combat',
@@ -1767,15 +2376,22 @@ export class QuantumFleetEngine {
       true
     );
     this.showAlert('SOVEREIGN QUANTUM NOVA UNLEASHED — ARMADA SHATTERED & SHIELDS RESTORED!', 'amber', 3.4);
+    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 7) {
+      this.advanceTutorialStep();
+      return;
+    }
     this.emitHud();
   }
 
   public update(rawDt: number): void {
     const dt = Math.min(0.05, Math.max(0, rawDt));
-    this.elapsedTime += dt;
+    const simDt = this.screen === 'playing' ? dt * this.timeScale : dt;
+    this.elapsedTime += simDt;
 
     this.shakeImpulse = Math.max(0, this.shakeImpulse - dt * 1.9);
     this.directorHint.zoomPunch = Math.max(0, this.directorHint.zoomPunch - dt * 1.4);
+    this.coreDamagePulse = Math.max(0, this.coreDamagePulse - dt * 1.5);
+    this.novaFlashPulse = Math.max(0, this.novaFlashPulse - dt * 1.2);
 
     this.updateDirectorHint();
 
@@ -1789,6 +2405,11 @@ export class QuantumFleetEngine {
       if (this.alertBanner.timer <= 0) this.alertBanner = null;
     }
 
+    if (this.medalToast) {
+      this.medalToast.timer -= dt;
+      if (this.medalToast.timer <= 0) this.medalToast = null;
+    }
+
     if (this.screen !== 'playing' || this.pendingPerkChoices) {
       return;
     }
@@ -1800,17 +2421,17 @@ export class QuantumFleetEngine {
 
     (Object.keys(this.ordnanceCooldowns) as OrdnanceType[]).forEach((k) => {
       if (this.ordnanceCooldowns[k] > 0) {
-        this.ordnanceCooldowns[k] = Math.max(0, this.ordnanceCooldowns[k] - dt);
+        this.ordnanceCooldowns[k] = Math.max(0, this.ordnanceCooldowns[k] - simDt);
       }
     });
     if (this.overdriveTimer > 0) {
-      this.overdriveTimer = Math.max(0, this.overdriveTimer - dt);
+      this.overdriveTimer = Math.max(0, this.overdriveTimer - simDt);
     }
 
     if (this.combo > 0) {
       const perkDecay = this.hasPerk('hyper_multiplier') ? 0.65 : 1.0;
       const masteryDecay = this.profile.upgrades.score >= 5 ? 0.8 : 1.0;
-      this.comboTimer -= dt * perkDecay * masteryDecay;
+      this.comboTimer -= simDt * perkDecay * masteryDecay;
       if (this.comboTimer <= 0) {
         this.combo = 0;
         this.comboTimer = 0;
@@ -1825,38 +2446,40 @@ export class QuantumFleetEngine {
       (3.5 + this.profile.upgrades.ae * 0.36 + (this.activeRiftEvent?.id === 'solar_flare' ? 2.4 : 0)) *
       stanceAeMult *
       apexTempo *
-      dt;
+      simDt;
     this.ae = Math.min(this.getMaxAe(), this.ae + aeRegen);
 
     for (let z = 0; z < GRID_SIZE; z++) {
       for (let x = 0; x < GRID_SIZE; x++) {
         const pt = this.playerGrid[z][x];
-        if (pt.damageFlash > 0) pt.damageFlash = Math.max(0, pt.damageFlash - dt * 2.5);
+        if (pt.damageFlash > 0) pt.damageFlash = Math.max(0, pt.damageFlash - simDt * 2.5);
         const et = this.enemyGrid[z][x];
-        if (et.hitFlash > 0) et.hitFlash = Math.max(0, et.hitFlash - dt * 2.2);
+        if (et.hitFlash > 0) et.hitFlash = Math.max(0, et.hitFlash - simDt * 2.2);
         if (et.state === 'sonar') {
-          et.sonarTimer -= dt;
+          et.sonarTimer -= simDt;
           if (et.sonarTimer <= 0) et.state = 'unknown';
         }
       }
     }
 
     if (this.activeRiftEvent) {
-      this.activeRiftEvent.remaining -= dt;
+      this.activeRiftEvent.remaining -= simDt;
       if (this.activeRiftEvent.remaining <= 0) {
         this.activeRiftEvent = null;
       }
     }
 
-    this.phaseTime -= dt;
-    if (this.phaseTime <= 0) {
-      this.transitionPhase();
+    if (!this.tutorialActive) {
+      this.phaseTime -= simDt;
+      if (this.phaseTime <= 0) {
+        this.transitionPhase();
+      }
     }
 
-    this.updateSpawners(dt);
-    this.updateShips(dt);
-    this.updateCreeps(dt);
-    this.updateObstacles(dt);
+    this.updateSpawners(simDt);
+    this.updateShips(simDt);
+    this.updateCreeps(simDt);
+    this.updateObstacles(simDt);
     this.updateTileThreats();
 
     const highTension = this.phase === 'LOCKDOWN' || this.creeps.some((c) => c.type === 'boss');
@@ -2018,38 +2641,38 @@ export class QuantumFleetEngine {
   }
 
   private updateDirectorHint(): void {
+    // Only tilt camera subtly toward Enemy Grid when player actively arms upper-grid ordnance
     if (this.ordnanceMode === 'sonar' || this.ordnanceMode === 'strike') {
       this.directorHint.boardBias = 'enemy';
-      this.directorHint.focusX = this.hoveredTile?.board === 'enemy' ? (this.hoveredTile.x - 3.5) * 0.65 : 0;
-      this.directorHint.focusZ = -2.2;
+      this.directorHint.focusX = this.hoveredTile?.board === 'enemy' ? (this.hoveredTile.x - 3.5) * 0.45 : 0;
+      this.directorHint.focusZ = -1.6;
       return;
     }
 
-    if (this.ordnanceMode === 'stasis' || this.ordnanceMode === 'barrier' || this.deployMode) {
+    if (
+      this.ordnanceMode === 'stasis' ||
+      this.ordnanceMode === 'barrier' ||
+      this.ordnanceMode === 'vortex' ||
+      this.deployMode
+    ) {
       this.directorHint.boardBias = 'player';
-      this.directorHint.focusX = this.hoveredTile?.board === 'player' ? (this.hoveredTile.x - 3.5) * 0.65 : 0;
-      this.directorHint.focusZ = 3.2;
-      return;
-    }
-
-    if (this.hoveredTile?.board === 'enemy') {
-      this.directorHint.boardBias = 'enemy';
-      this.directorHint.focusX = (this.hoveredTile.x - 3.5) * 0.45;
-      this.directorHint.focusZ = -1.4;
+      this.directorHint.focusX = this.hoveredTile?.board === 'player' ? (this.hoveredTile.x - 3.5) * 0.45 : 0;
+      this.directorHint.focusZ = 2.0;
       return;
     }
 
     const boss = this.creeps.find((c) => c.type === 'boss');
     if (boss) {
       this.directorHint.boardBias = 'player';
-      this.directorHint.focusX = (boss.x - 3.5) * 0.5;
-      this.directorHint.focusZ = 2.4;
+      this.directorHint.focusX = (boss.x - 3.5) * 0.35;
+      this.directorHint.focusZ = 1.8;
       return;
     }
 
+    // Default calm balanced view keeps BOTH 8x8 grids cleanly framed without jarring hover jumps
     this.directorHint.boardBias = 'balanced';
-    this.directorHint.focusX = (this.activePiece.x - 3.5) * 0.35;
-    this.directorHint.focusZ = 1.1;
+    this.directorHint.focusX = (this.activePiece.x - 3.5) * 0.28;
+    this.directorHint.focusZ = 0.4;
   }
 
   private transitionPhase(): void {
@@ -2089,9 +2712,26 @@ export class QuantumFleetEngine {
 
   private updateAiMode(): void {
     const enemyLeft = this.getEnemySegmentsLeft();
-    if (enemyLeft <= 4 || this.skillTier === 'apex') this.aiMode = 'AGGRESSIVE';
-    else if (this.ships.length >= 6) this.aiMode = 'DEFENSIVE';
-    else this.aiMode = 'ADAPTIVE';
+    let bunkerTiles = 0;
+    for (let z = 0; z < GRID_SIZE; z++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        if (this.playerGrid[z][x].level >= 3) bunkerTiles++;
+      }
+    }
+
+    if (enemyLeft <= 4 || this.skillTier === 'apex') {
+      this.aiMode = 'AGGRESSIVE';
+      this.aiTacticLabel = bunkerTiles >= 5 ? 'Bunker Buster Blitz' : 'Apex Pincer Surge';
+    } else if (bunkerTiles >= 5) {
+      this.aiMode = 'ADAPTIVE';
+      this.aiTacticLabel = 'Bunker Buster Locks';
+    } else if (this.ships.length >= 6) {
+      this.aiMode = 'DEFENSIVE';
+      this.aiTacticLabel = 'Void Shield Phalanx';
+    } else {
+      this.aiMode = 'ADAPTIVE';
+      this.aiTacticLabel = this.cycle >= 2 ? 'Flanking Pincer' : 'Adaptive Recon';
+    }
   }
 
   private triggerRiftShift(): void {
@@ -2188,24 +2828,46 @@ export class QuantumFleetEngine {
   }
 
   private spawnWaveBurst(): void {
+    this.updateAiMode();
     const sector = getSectorConfig(this.sectorId);
     const tier = getSkillTierConfig(this.skillTier);
-    const count = Math.min(7, Math.round((2 + this.cycle * 0.75) * (0.9 + (tier.aiAggression - 1) * 0.3)));
+    const count = Math.min(8, Math.round((2 + this.cycle * 0.8) * (0.9 + (tier.aiAggression - 1) * 0.3)));
 
-    // Coordinated AI Squad: Heavy Siege/Bomber pushes one lane while Drones flank weak lane!
+    // Coordinated AI Squad Tactics based on live aiTacticLabel!
     const weakLane = this.pickSmartLane(true);
+    const strongLane = this.pickSmartLane(false);
     const core = this.ships.find((s) => s.type === 'core');
     const coreLane = core ? core.x : 3;
 
-    for (let i = 0; i < count; i++) {
-      if (i === 0 && this.cycle >= 2) {
-        this.spawnCreep(0, 'siege', coreLane);
-      } else if (i === 1) {
-        this.spawnCreep(0.35, 'drone', weakLane);
-      } else if (i === 2 && this.cycle >= 2) {
-        this.spawnCreep(0.55, 'bomber', (weakLane + 1) % GRID_SIZE);
-      } else {
-        this.spawnCreep(i * 0.42);
+    if (this.aiTacticLabel.includes('Phalanx')) {
+      // Shield Phalanx: Heavy Siege escorted directly by a Void Shield Weaver!
+      this.spawnCreep(0, 'siege', strongLane);
+      this.spawnCreep(0.55, 'weaver', strongLane);
+      for (let i = 2; i < count; i++) {
+        this.spawnCreep(i * 0.38, i % 2 === 0 ? 'drone' : 'raider', weakLane);
+      }
+    } else if (this.aiTacticLabel.includes('Bunker Buster')) {
+      // Bunker Buster: Bombers + immediate orbital lock onto player's fortified flank!
+      this.spawnTelegraphedEnemyLock();
+      for (let i = 0; i < count; i++) {
+        if (i === 0 && this.cycle >= 2) this.spawnCreep(0, 'weaver', coreLane);
+        else if (i <= 2) this.spawnCreep(i * 0.35, 'bomber', weakLane);
+        else this.spawnCreep(i * 0.42);
+      }
+    } else {
+      // Flanking Pincer / Apex Surge: Heavy push on Core while fast raiders flank weak lane
+      for (let i = 0; i < count; i++) {
+        if (i === 0 && this.cycle >= 2) {
+          this.spawnCreep(0, 'siege', coreLane);
+        } else if (i === 1 && this.cycle >= 2) {
+          this.spawnCreep(0.45, 'weaver', coreLane);
+        } else if (i === 2) {
+          this.spawnCreep(0.35, 'drone', weakLane);
+        } else if (i === 3 && this.cycle >= 2) {
+          this.spawnCreep(0.55, 'bomber', (weakLane + 1) % GRID_SIZE);
+        } else {
+          this.spawnCreep(i * 0.4);
+        }
       }
     }
 
@@ -2214,11 +2876,14 @@ export class QuantumFleetEngine {
       this.spawnCreep(0.65, 'boss', coreLane);
       quantumAudio.playBossKlaxon();
       this.directorHint.zoomPunch = 0.5;
-      this.showAlert('WARNING: RIFT DREADNOUGHT BOSS ENTERING SECTOR! USE CORSAIR & STASIS!', 'rose', 3.8);
+      this.showAlert('WARNING: RIFT DREADNOUGHT BOSS ENTERING SECTOR! USE CORSAIR, ARC & STASIS!', 'rose', 3.8);
+    } else {
+      this.showAlert(`AI TACTIC: ${this.aiTacticLabel.toUpperCase()} — COORDINATED SQUAD INBOUND!`, 'rose', 2.6);
     }
   }
 
   private updateSpawners(dt: number): void {
+    if (this.tutorialActive) return;
     const sector = getSectorConfig(this.sectorId);
     const tier = getSkillTierConfig(this.skillTier);
     const phaseScale = this.phase === 'LOCKDOWN' ? 1.45 : this.phase === 'RIFT_SHIFT' ? 1.15 : 0.72;
@@ -2241,7 +2906,10 @@ export class QuantumFleetEngine {
       this.asteroidSpawnTimer = Math.max(5.2, 10.5 - this.cycle * 0.55);
     }
 
-    this.beaconSpawnTimer -= dt;
+    // Clutch Survival Protocol: when Core HP is critical (<=4), supply beacons & shield pylons drop 45% faster!
+    const clutchSupplyBoost = this.coreHp > 0 && this.coreHp <= 4 ? 1.45 : 1.0;
+
+    this.beaconSpawnTimer -= dt * clutchSupplyBoost;
     if (this.beaconSpawnTimer <= 0) {
       const existingBeacons = this.obstacles.filter((o) => o.kind === 'salvage_beacon').length;
       if (existingBeacons < 2) this.spawnSalvageBeacon();
@@ -2255,7 +2923,7 @@ export class QuantumFleetEngine {
       this.mineSpawnTimer = 14.5;
     }
 
-    this.pylonSpawnTimer -= dt;
+    this.pylonSpawnTimer -= dt * clutchSupplyBoost;
     if (this.pylonSpawnTimer <= 0) {
       const existingPylons = this.obstacles.filter((o) => o.kind === 'shield_pylon').length;
       if (existingPylons < 1) this.spawnShieldPylon();
@@ -2293,9 +2961,10 @@ export class QuantumFleetEngine {
     const roll = Math.random();
     let type: EnemyCreepType = forcedType || 'drone';
     if (!forcedType) {
-      if ((this.cycle >= 3 || sector.skillLevel >= 4) && roll > 0.76) type = 'siege';
-      else if ((this.cycle >= 2 || sector.skillLevel >= 2) && roll > 0.54) type = 'bomber';
-      else if (roll > 0.38) type = 'raider';
+      if ((this.cycle >= 3 || sector.skillLevel >= 4) && roll > 0.8) type = 'siege';
+      else if ((this.cycle >= 2 || sector.skillLevel >= 3) && roll > 0.67) type = 'weaver';
+      else if ((this.cycle >= 2 || sector.skillLevel >= 2) && roll > 0.48) type = 'bomber';
+      else if (roll > 0.34) type = 'raider';
     }
 
     const eclipseArmor = this.isWarshipAlive('Eclipse Cruiser') ? 1.18 : 1.0;
@@ -2306,19 +2975,24 @@ export class QuantumFleetEngine {
       drone: { hp: 3.1, speed: 0.92, dmg: 1, score: 110, ae: 7 },
       raider: { hp: 5.4, speed: 0.68, dmg: 1.5, score: 165, ae: 10 },
       bomber: { hp: 6.2, speed: 0.58, dmg: 2, score: 210, ae: 12 },
+      weaver: { hp: 7.4, speed: 0.52, dmg: 1.5, score: 290, ae: 16 },
       siege: { hp: 11.5, speed: 0.42, dmg: 3, score: 340, ae: 18 },
       boss: { hp: 31.0, speed: 0.34, dmg: 4, score: 1450, ae: 55 },
     };
     const st = stats[type];
 
-    // Elite Void-Shielded Raiders appear in higher sectors/skill tiers or Cycle 2+
+    // Elite Void-Shielded Raiders appear in higher sectors/skill tiers, Cycle 2+, or High-Combo Bounty escalation!
+    const comboBountyBoost = this.combo >= 10 ? 0.25 : 0;
     const eliteChance =
-      type === 'boss'
+      type === 'boss' || type === 'weaver'
         ? 1.0
         : (sector.skillLevel >= 4 ? 0.35 : this.cycle >= 2 ? 0.16 : 0) +
-          (tier.id === 'apex' ? 0.25 : tier.id === 'admiral' ? 0.12 : 0);
+          (tier.id === 'apex' ? 0.25 : tier.id === 'admiral' ? 0.12 : 0) +
+          comboBountyBoost;
     const isElite = Math.random() < eliteChance;
-    const maxShield = isElite ? Math.round(st.hp * hpMult * (type === 'boss' ? 0.32 : 0.42)) : 0;
+    const maxShield = isElite
+      ? Math.round(st.hp * hpMult * (type === 'boss' ? 0.32 : type === 'weaver' ? 0.45 : 0.4))
+      : 0;
 
     this.creeps.push({
       id: this.nextId('creep'),
@@ -2341,6 +3015,8 @@ export class QuantumFleetEngine {
       aeReward: st.ae + (isElite ? 5 : 0),
       elite: isElite,
       bossStrikeTimer: 5.5,
+      sidestepCooldown: 1.5,
+      supportTimer: type === 'weaver' ? 3.2 : 0,
     });
   }
 
@@ -2568,6 +3244,9 @@ export class QuantumFleetEngine {
       quantumAudio.playCounterBlock();
       this.matchStats.blocksCountered += 1;
       this.updateObjective('obj_counter', 1);
+      if (this.matchStats.blocksCountered >= 3) {
+        this.tryAwardLiveMedal('medal_aegis_bastion');
+      }
       this.addNovaCharge(14);
       this.incrementCombo(2);
       this.ae = Math.min(this.getMaxAe(), this.ae + 16);
@@ -2593,6 +3272,9 @@ export class QuantumFleetEngine {
       tile.level -= 1;
       this.matchStats.blocksCountered += 1;
       this.updateObjective('obj_counter', 1);
+      if (this.matchStats.blocksCountered >= 3) {
+        this.tryAwardLiveMedal('medal_aegis_bastion');
+      }
       quantumAudio.playCounterBlock();
       this.awardScore(220, 'obstacle', wx, wy + 1.0, wz, 'BUNKER ABSORBED STRIKE!', '#38bdf8', true);
     } else if (tile.level > 0 && this.stance !== 'fortify') {
@@ -2616,7 +3298,8 @@ export class QuantumFleetEngine {
     for (const creep of this.creeps) {
       if (creep.hp <= 0) continue;
       if (Math.hypot(creep.x - obs.x, creep.z - obs.z) <= 2.1) {
-        this.applyDamageToCreep(creep, 8.5, true);
+        const vortexBonus = this.isCreepInVortex(creep) ? 1.3 : 1.0;
+        this.applyDamageToCreep(creep, 8.5 * vortexBonus, true);
         creep.stunTimer = Math.max(creep.stunTimer, 2.0);
         creep.hitFlash = 0.4;
         hits++;
@@ -2644,6 +3327,19 @@ export class QuantumFleetEngine {
       hits > 0 ? `WARP MINE BLAST ×${hits}! +${aeGain} AE` : 'MINE DETONATED',
       '#f59e0b',
       true
+    );
+  }
+
+  private isCreepChilled(creep: EnemyCreep): boolean {
+    if (creep.slowTimer > 0) return true;
+    const gx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(creep.x)));
+    const gz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(creep.z)));
+    return creep.z >= 0 && this.playerGrid[gz][gx].stasisUntil > this.elapsedTime;
+  }
+
+  private isCreepInVortex(creep: EnemyCreep): boolean {
+    return this.obstacles.some(
+      (o) => o.kind === 'vortex_field' && Math.hypot(o.x - creep.x, o.z - creep.z) <= o.radius + 0.25
     );
   }
 
@@ -2699,6 +3395,11 @@ export class QuantumFleetEngine {
         ship.hp = Math.min(ship.maxHp, ship.hp + 0.38 * dt);
         if (ship.type === 'core') this.coreHp = Math.ceil(ship.hp);
       }
+      // Veteran Mk Retrofit Lv5 Mastery: Mk III Flagships passively regenerate +0.35 HP/sec!
+      if (this.profile.upgrades.evolution >= 5 && ship.tier >= 3 && ship.hp < ship.maxHp) {
+        ship.hp = Math.min(ship.maxHp, ship.hp + 0.35 * dt);
+        if (ship.type === 'core') this.coreHp = Math.ceil(ship.hp);
+      }
 
       let diff = ship.targetYaw - ship.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -2748,10 +3449,20 @@ export class QuantumFleetEngine {
         if (creep.hp <= 0) continue;
         const dist = Math.hypot(creep.x - ship.x, creep.z - ship.z);
         if (dist <= effRange) {
-          const bossBonus = creep.type === 'boss' ? 8 : creep.type === 'siege' ? 3.5 : 0;
-          const shieldBonus = creep.shield > 0 && ship.type === 'corsair' ? 5 : 0;
+          const bossBonus = creep.type === 'boss' ? 8 : creep.type === 'weaver' ? 5.6 : creep.type === 'siege' ? 3.5 : 0;
+          const shieldBonus = creep.shield > 0 && (ship.type === 'corsair' || ship.type === 'arc_weaver') ? 5.8 : 0;
           const vulnBonus = creep.vulnTimer > 0 ? 3 : 0;
-          const priority = creep.z * 2.1 - dist * 0.35 + bossBonus + vulnBonus + shieldBonus;
+          // Smart Breach Intercept & Finish-Off Logic for decisive allied fleet AI!
+          const breachUrgency = creep.z >= GRID_SIZE - 2.4 ? 9.5 : 0;
+          const finishBonus = creep.shield <= 0 && creep.hp <= creep.maxHp * 0.3 ? 2.4 : 0;
+          let priority: number;
+          if (ship.targetPriority === 'heavy') {
+            priority = (creep.hp + creep.shield * 1.4) * 1.8 + bossBonus * 2.5 - dist * 0.25 + vulnBonus + shieldBonus;
+          } else if (ship.targetPriority === 'front') {
+            priority = creep.z * 5.2 - dist * 0.25 + vulnBonus + breachUrgency * 0.5;
+          } else {
+            priority = creep.z * 2.1 - dist * 0.35 + bossBonus + vulnBonus + shieldBonus + breachUrgency + finishBonus;
+          }
           if (priority > bestScore) {
             bestScore = priority;
             targetCreep = creep;
@@ -2773,13 +3484,20 @@ export class QuantumFleetEngine {
       let dmg = ship.damage * highGroundDmg;
       const doctrineCrit = this.doctrineId === 'vanguard' ? 0.1 : 0;
       const stanceCrit = this.stance === 'assault' ? 0.15 : 0;
-      const critChance = 0.08 + this.profile.upgrades.crit * 0.06 + stanceCrit + doctrineCrit;
+      const mk3Crit = ship.tier >= 3 ? 0.12 : 0;
+      const critChance = 0.08 + this.profile.upgrades.crit * 0.06 + stanceCrit + doctrineCrit + mk3Crit;
       const critMult = this.profile.upgrades.crit >= 5 ? 2.1 : 1.85;
       const isCrit = Math.random() < critChance;
       if (isCrit) dmg *= critMult;
 
+      // Mk III Apex Execution: +35% bonus DMG vs weakened targets below 35% HP!
+      if (ship.tier >= 3 && targetCreep && targetCreep.hp > 0 && targetCreep.hp <= targetCreep.maxHp * 0.35) {
+        dmg *= 1.35;
+      }
+
       const [fx, fy, fz] = gridToWorld('player', ship.x, ship.z, tile.level);
 
+      // 1. Railgun Frigate: Hyper-Velocity Line-Piercing Railgun (+Mk II Vulnerability & Shield Shred, +Mk III Wider Cone)
       if (ship.type === 'frigate') {
         const txGrid = targetAsteroid ? targetAsteroid.x : targetCreep!.x;
         const tzGrid = targetAsteroid ? targetAsteroid.z : targetCreep!.z;
@@ -2800,20 +3518,32 @@ export class QuantumFleetEngine {
           kind: 'railgun',
           from: [fx, fy + 0.65, fz],
           to: [ex, ey + 0.55, ez],
-          color: isCrit ? 0xfbbf24 : 0x818cf8,
-          crit: isCrit,
+          color: isCrit || ship.tier >= 3 ? 0xfbbf24 : 0x818cf8,
+          crit: isCrit || ship.tier >= 3,
         });
         quantumAudio.playWeapon('railgun');
 
+        const pierceWidth = ship.tier >= 3 ? 0.95 : 0.74;
+        let shatterCalled = false;
         for (const c of this.creeps) {
           if (c.hp <= 0) continue;
           const proj = (c.x - ship.x) * ux + (c.z - ship.z) * uz;
           if (proj < 0 || proj > effRange + 0.5) continue;
           const perp = Math.abs((c.x - ship.x) * uz - (c.z - ship.z) * ux);
-          if (perp <= 0.72) {
-            const mult = c.vulnTimer > 0 ? 1.3 : 1.0;
+          if (perp <= pierceWidth) {
+            const chilled = this.isCreepChilled(c);
+            const mult =
+              (c.vulnTimer > 0 ? 1.3 : 1.0) *
+              (ship.tier >= 3 && c.hp <= c.maxHp * 0.35 ? 1.35 : 1.0) *
+              (chilled ? 1.35 : 1.0);
             this.applyDamageToCreep(c, dmg * mult, true);
+            if (ship.tier >= 2) c.vulnTimer = Math.max(c.vulnTimer, 2.2);
             c.hitFlash = 0.3;
+            if (chilled && !shatterCalled) {
+              shatterCalled = true;
+              const [swx, swy, swz] = gridToWorld('player', c.x, c.z, 1);
+              this.awardScore(65, 'combat', swx, swy + 1.1, swz, 'CRYO-SHATTER +35%!', '#38bdf8', false);
+            }
             if (c.hp <= 0) ship.kills += 1;
           }
         }
@@ -2823,7 +3553,7 @@ export class QuantumFleetEngine {
           const proj = (obs.x - ship.x) * ux + (obs.z - ship.z) * uz;
           if (proj < 0 || proj > effRange + 0.5) continue;
           const perp = Math.abs((obs.x - ship.x) * uz - (obs.z - ship.z) * ux);
-          if (perp <= 0.8) {
+          if (perp <= pierceWidth + 0.1) {
             if (obs.kind === 'warp_mine') {
               this.detonateWarpMine(obs, i);
             } else {
@@ -2836,6 +3566,69 @@ export class QuantumFleetEngine {
             }
           }
         }
+        continue;
+      }
+
+      // 2. Tesla Arc Destroyer: Chain-Lightning jumps across 3–5 targets, shreds Void Shields & micro-stuns!
+      if (ship.type === 'arc_weaver' && targetCreep) {
+        ship.targetYaw = Math.atan2(targetCreep.x - ship.x, targetCreep.z - ship.z);
+        ship.recoil = 1;
+        ship.cooldown = ship.fireRate;
+
+        const maxTargets = 2 + ship.tier; // Mk I: 3, Mk II: 4, Mk III: 5!
+        const hitIds = new Set<string>([targetCreep.id]);
+        const chain: EnemyCreep[] = [targetCreep];
+        let curr = targetCreep;
+        while (chain.length < maxTargets) {
+          let nextBest: EnemyCreep | null = null;
+          let bestD = 2.85;
+          for (const cand of this.creeps) {
+            if (cand.hp <= 0 || hitIds.has(cand.id)) continue;
+            const d = Math.hypot(cand.x - curr.x, cand.z - curr.z);
+            if (d < bestD) {
+              bestD = d;
+              nextBest = cand;
+            }
+          }
+          if (!nextBest) break;
+          hitIds.add(nextBest.id);
+          chain.push(nextBest);
+          curr = nextBest;
+        }
+
+        const arcPoints: Array<[number, number, number]> = [[fx, fy + 0.85, fz]];
+        let vortexOverloadCalled = false;
+        for (let idx = 0; idx < chain.length; idx++) {
+          const target = chain[idx];
+          const falloff = Math.pow(0.84, idx);
+          const vulnMult = target.vulnTimer > 0 ? 1.3 : 1.0;
+          const execMult = ship.tier >= 3 && target.hp <= target.maxHp * 0.35 ? 1.35 : 1.0;
+          const inVortex = this.isCreepInVortex(target);
+          const vortexMult = inVortex ? 1.3 : 1.0;
+          this.applyDamageToCreep(target, dmg * falloff * vulnMult * execMult * vortexMult, true);
+          target.stunTimer = Math.max(target.stunTimer, idx === 0 ? 0.5 : 0.32);
+          if (ship.tier >= 2) target.vulnTimer = Math.max(target.vulnTimer, 2.8);
+          target.hitFlash = 0.28;
+          if (target.hp <= 0) ship.kills += 1;
+
+          const cgx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(target.x)));
+          const cgz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(target.z)));
+          const clv = target.z >= 0 ? this.playerGrid[cgz][cgx].level : 0;
+          const [cxw, cyw, czw] = gridToWorld('player', target.x, target.z, clv);
+          arcPoints.push([cxw, cyw + 0.55, czw]);
+          if (inVortex && !vortexOverloadCalled) {
+            vortexOverloadCalled = true;
+            this.awardScore(75, 'combat', cxw, cyw + 1.2, czw, 'VORTEX OVERLOAD +30%!', '#c084fc', false);
+          }
+        }
+
+        this.visualQueue.push({
+          kind: 'chain_arc',
+          points: arcPoints,
+          color: isCrit ? 0xfbbf24 : 0x2dd4bf,
+          crit: isCrit,
+        });
+        quantumAudio.playWeapon('cryo');
         continue;
       }
 
@@ -2882,10 +3675,22 @@ export class QuantumFleetEngine {
           dmg *= 1.4;
         }
         if (ship.type === 'corsair') {
-          if (targetCreep.type === 'siege' || targetCreep.type === 'boss') dmg *= 1.65;
-          targetCreep.vulnTimer = Math.max(targetCreep.vulnTimer, 4.2);
+          if (targetCreep.type === 'siege' || targetCreep.type === 'boss' || targetCreep.type === 'weaver') dmg *= 1.65;
+          if (ship.tier >= 2 && targetCreep.vulnTimer > 0) dmg *= 1.25;
+          targetCreep.vulnTimer = Math.max(targetCreep.vulnTimer, ship.tier >= 3 ? 5.6 : 4.2);
+          if (ship.tier >= 2) targetCreep.slowTimer = Math.max(targetCreep.slowTimer, 2.5);
         }
         if (targetCreep.vulnTimer > 0) dmg *= 1.3;
+
+        // Tactical Ability Combos: Cryo-Shatter (+35%) & Singularity Overload (+30%)!
+        let tacticalComboTag: { label: string; color: string; pts: number } | null = null;
+        if ((ship.type === 'cruiser' || ship.type === 'dreadnought') && this.isCreepChilled(targetCreep)) {
+          dmg *= 1.35;
+          tacticalComboTag = { label: 'CRYO-SHATTER +35%!', color: '#38bdf8', pts: 65 };
+        } else if (ship.type === 'cruiser' && this.isCreepInVortex(targetCreep)) {
+          dmg *= 1.3;
+          tacticalComboTag = { label: 'VORTEX OVERLOAD +30%!', color: '#c084fc', pts: 75 };
+        }
 
         // Crossfire Triangulation: 2+ distinct ships focusing the same enemy within 1.2s deal +15% bonus DMG!
         const prevHit = this.crossfireMap.get(targetCreep.id);
@@ -2899,9 +3704,12 @@ export class QuantumFleetEngine {
         ship.targetYaw = Math.atan2(targetCreep.x - ship.x, targetCreep.z - ship.z);
         ship.recoil = 1;
         ship.cooldown = ship.fireRate;
-        this.applyDamageToCreep(targetCreep, dmg, ship.type === 'corsair');
+        this.applyDamageToCreep(targetCreep, dmg, ship.type === 'corsair' || ship.tier >= 3);
         targetCreep.hitFlash = 0.25;
-        if (isCrossfire && (targetCreep.type === 'boss' || targetCreep.type === 'siege' || targetCreep.elite)) {
+        if (tacticalComboTag) {
+          const [cxw, cyw, czw] = gridToWorld('player', targetCreep.x, targetCreep.z, 1);
+          this.awardScore(tacticalComboTag.pts, 'combat', cxw, cyw + 1.2, czw, tacticalComboTag.label, tacticalComboTag.color, false);
+        } else if (isCrossfire && (targetCreep.type === 'boss' || targetCreep.type === 'siege' || targetCreep.elite)) {
           const [cxw, cyw, czw] = gridToWorld('player', targetCreep.x, targetCreep.z, 1);
           this.awardScore(35, 'combat', cxw, cyw + 1.1, czw, 'CROSSFIRE +15%', '#fbbf24', false);
         }
@@ -2912,7 +3720,7 @@ export class QuantumFleetEngine {
         const [tx, ty, tz] = gridToWorld('player', targetCreep.x, targetCreep.z, targetLv);
 
         if (ship.type === 'cruiser') {
-          targetCreep.burnTimer = Math.max(targetCreep.burnTimer, 3.2);
+          targetCreep.burnTimer = Math.max(targetCreep.burnTimer, ship.tier >= 2 ? 4.5 : 3.2);
           this.visualQueue.push({
             kind: 'projectile',
             from: [fx, fy + 0.72, fz],
@@ -2925,9 +3733,10 @@ export class QuantumFleetEngine {
           quantumAudio.playWeapon('mortar');
 
           // Plasma Mortar splash can also detonate nearby Warp Mines!
+          const mineRadius = ship.tier >= 2 ? 2.15 : 1.55;
           for (let j = this.obstacles.length - 1; j >= 0; j--) {
             const obs = this.obstacles[j];
-            if (obs.kind === 'warp_mine' && Math.hypot(obs.x - targetCreep.x, obs.z - targetCreep.z) < 1.55) {
+            if (obs.kind === 'warp_mine' && Math.hypot(obs.x - targetCreep.x, obs.z - targetCreep.z) < mineRadius) {
               this.detonateWarpMine(obs, j);
             }
           }
@@ -2944,12 +3753,68 @@ export class QuantumFleetEngine {
           quantumAudio.playWeapon(ship.type === 'corsair' ? 'cryo' : ship.type === 'dreadnought' ? 'heavy' : 'pulse');
         }
 
+        // Mk II/III Bonus Secondary Burst for Pulse Interceptor & Sovereign Carrier!
+        if ((ship.type === 'interceptor' || ship.type === 'core') && ship.tier >= 2) {
+          const extraShots = ship.type === 'interceptor' && ship.tier >= 3 ? 2 : 1;
+          let firedExtra = 0;
+          for (const sec of this.creeps) {
+            if (firedExtra >= extraShots) break;
+            if (sec.id === targetCreep.id || sec.hp <= 0) continue;
+            if (Math.hypot(sec.x - ship.x, sec.z - ship.z) <= effRange) {
+              this.applyDamageToCreep(sec, dmg * 0.65, false);
+              sec.hitFlash = 0.2;
+              const sgx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(sec.x)));
+              const sgz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(sec.z)));
+              const slv = sec.z >= 0 ? this.playerGrid[sgz][sgx].level : 0;
+              const [sxw, syw, szw] = gridToWorld('player', sec.x, sec.z, slv);
+              this.visualQueue.push({
+                kind: 'laser',
+                from: [fx, fy + 0.65, fz],
+                to: [sxw, syw + 0.45, szw],
+                color: ship.tier >= 3 ? 0xfbbf24 : SHIP_SPECS[ship.type].hex,
+                width: 0.075,
+                weapon: 'pulse',
+                crit: isCrit,
+              });
+              if (sec.hp <= 0) ship.kills += 1;
+              firedExtra++;
+            }
+          }
+        }
+
+        // Arc Cascade Synergy Perk: Critical hits jump chain lightning to 1 nearby enemy for 55% DMG!
+        if (isCrit && this.hasPerk('chain_overload')) {
+          const arcTarget = this.creeps.find(
+            (o) => o.id !== targetCreep!.id && o.hp > 0 && Math.hypot(o.x - targetCreep!.x, o.z - targetCreep!.z) <= 2.6
+          );
+          if (arcTarget) {
+            this.applyDamageToCreep(arcTarget, dmg * 0.55, true);
+            arcTarget.hitFlash = 0.24;
+            const agx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(arcTarget.x)));
+            const agz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(arcTarget.z)));
+            const alv = arcTarget.z >= 0 ? this.playerGrid[agz][agx].level : 0;
+            const [axw, ayw, azw] = gridToWorld('player', arcTarget.x, arcTarget.z, alv);
+            this.visualQueue.push({
+              kind: 'chain_arc',
+              points: [
+                [tx, ty + 0.5, tz],
+                [axw, ayw + 0.5, azw],
+              ],
+              color: 0x2dd4bf,
+              crit: true,
+            });
+            if (arcTarget.hp <= 0) ship.kills += 1;
+          }
+        }
+
         if (ship.type === 'cruiser' || this.hasPerk('singularity_rounds')) {
+          const splashRad = ship.type === 'cruiser' && ship.tier >= 2 ? 2.2 : 1.55;
+          const splashRatio = ship.type === 'cruiser' && ship.tier >= 3 ? 0.68 : 0.52;
           for (const other of this.creeps) {
             if (other.id === targetCreep.id || other.hp <= 0) continue;
-            if (Math.hypot(other.x - targetCreep.x, other.z - targetCreep.z) < 1.55) {
-              this.applyDamageToCreep(other, dmg * 0.5, false);
-              if (ship.type === 'cruiser') other.burnTimer = Math.max(other.burnTimer, 2.5);
+            if (Math.hypot(other.x - targetCreep.x, other.z - targetCreep.z) < splashRad) {
+              this.applyDamageToCreep(other, dmg * splashRatio, false);
+              if (ship.type === 'cruiser') other.burnTimer = Math.max(other.burnTimer, ship.tier >= 2 ? 3.4 : 2.5);
               if (this.hasPerk('singularity_rounds')) other.slowTimer = Math.max(other.slowTimer, 2.2);
               other.hitFlash = 0.18;
             }
@@ -2969,13 +3834,15 @@ export class QuantumFleetEngine {
   private fireDreadnoughtFlak(ship: FleetShip): void {
     const tile = this.playerGrid[ship.z][ship.x];
     const [fx, fy, fz] = gridToWorld('player', ship.x, ship.z, tile.level);
+    const maxFlakTargets = ship.tier >= 2 ? 2 : 1;
+    let fired = 0;
 
-    for (let i = this.obstacles.length - 1; i >= 0; i--) {
+    for (let i = this.obstacles.length - 1; i >= 0 && fired < maxFlakTargets; i--) {
       const obs = this.obstacles[i];
       if (obs.kind !== 'asteroid' || obs.telegraph > 0) continue;
       if (Math.hypot(obs.x - ship.x, obs.z - ship.z) <= 5.5) {
-        ship.flakCooldown = 1.05;
-        obs.hp -= 2.4;
+        ship.flakCooldown = ship.tier >= 3 ? 0.85 : 1.05;
+        obs.hp -= ship.tier >= 2 ? 3.0 : 2.4;
         obs.hitFlash = 0.25;
         const [tx, ty, tz] = gridToWorld('player', obs.x, obs.z, 1.4);
         this.visualQueue.push({ kind: 'laser', from: [fx, fy + 0.9, fz], to: [tx, ty, tz], color: 0xfde047, width: 0.065, weapon: 'flak' });
@@ -2983,17 +3850,20 @@ export class QuantumFleetEngine {
           this.shatterAsteroid(obs, i, false);
           ship.kills += 1;
         }
-        return;
+        fired++;
       }
     }
 
-    const drone = this.creeps.find((c) => c.hp > 0 && c.type === 'drone' && Math.hypot(c.x - ship.x, c.z - ship.z) <= 4.8);
-    if (drone) {
-      ship.flakCooldown = 1.1;
-      this.applyDamageToCreep(drone, 1.8, false);
-      drone.hitFlash = 0.2;
-      const [tx, ty, tz] = gridToWorld('player', drone.x, drone.z, 0.5);
-      this.visualQueue.push({ kind: 'laser', from: [fx, fy + 0.9, fz], to: [tx, ty + 0.4, tz], color: 0xfde047, width: 0.06, weapon: 'flak' });
+    for (const drone of this.creeps) {
+      if (fired >= maxFlakTargets) break;
+      if (drone.hp > 0 && (drone.type === 'drone' || drone.type === 'weaver') && Math.hypot(drone.x - ship.x, drone.z - ship.z) <= 4.9) {
+        ship.flakCooldown = ship.tier >= 3 ? 0.9 : 1.1;
+        this.applyDamageToCreep(drone, ship.tier >= 2 ? 2.4 : 1.8, false);
+        drone.hitFlash = 0.2;
+        const [tx, ty, tz] = gridToWorld('player', drone.x, drone.z, 0.5);
+        this.visualQueue.push({ kind: 'laser', from: [fx, fy + 0.9, fz], to: [tx, ty + 0.4, tz], color: 0xfde047, width: 0.06, weapon: 'flak' });
+        fired++;
+      }
     }
   }
 
@@ -3011,12 +3881,69 @@ export class QuantumFleetEngine {
         this.applyDamageToCreep(c, burnDps * dt, false);
       }
 
-      // Boss periodically locks an orbital strike onto an allied ship!
-      if (c.type === 'boss' && c.hp > 0 && c.z > 0.2) {
+      // Boss Phase II: Quantum Overdrive trigger at 50% HP!
+      if (c.type === 'boss' && !c.bossPhase2 && c.hp > 0 && c.hp <= c.maxHp * 0.5) {
+        c.bossPhase2 = true;
+        c.shield = Math.max(c.shield, Math.round(c.maxHp * 0.35));
+        c.speed *= 1.24;
+        c.bossStrikeTimer = 4.2;
+        const bgz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(c.z)));
+        const bgx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(c.x)));
+        const blv = c.z >= 0 ? this.playerGrid[bgz][bgx].level : 0;
+        const [bwx, bwy, bwz] = gridToWorld('player', c.x, c.z, blv);
+        this.visualQueue.push({ kind: 'shockwave', pos: [bwx, bwy + 0.5, bwz], color: 0xf43f5e, radius: 6.0 });
+        this.visualQueue.push({ kind: 'explosion', pos: [bwx, bwy + 0.8, bwz], color: 0xfbbf24, scale: 1.8, count: 30, debris: true });
+        this.addShake(0.62);
+        this.directorHint.zoomPunch = 0.65;
+        quantumAudio.playWarning();
+        this.spawnTelegraphedEnemyLock();
+        this.spawnTelegraphedEnemyLock();
+        this.showAlert('BOSS PHASE II: QUANTUM OVERDRIVE — SHIELD RESTORED & DUAL LOCKS INBOUND!', 'rose', 3.6);
+      }
+
+      // Boss periodically locks an orbital strike onto an allied ship (interrupted while stunned!)
+      if (c.type === 'boss' && c.hp > 0 && c.z > 0.2 && c.stunTimer <= 0) {
         c.bossStrikeTimer -= dt;
         if (c.bossStrikeTimer <= 0) {
-          c.bossStrikeTimer = 6.2;
+          c.bossStrikeTimer = c.bossPhase2 ? 4.5 : 6.2;
           this.spawnTelegraphedEnemyLock();
+        }
+      }
+
+      // Void Shield Weaver Support Pulse: restores capped Void Shields to nearby raiders (interrupted while stunned or inside EMP Vortex!)
+      if (c.type === 'weaver' && c.hp > 0 && c.z > 0.1 && c.stunTimer <= 0 && !this.isCreepInVortex(c)) {
+        c.supportTimer = (c.supportTimer ?? 3.6) - dt;
+        if (c.supportTimer <= 0) {
+          c.supportTimer = 4.6;
+          let buffed = 0;
+          for (const ally of this.creeps) {
+            if (ally.hp <= 0 || ally.id === c.id || this.isCreepInVortex(ally)) continue;
+            if (Math.hypot(ally.x - c.x, ally.z - c.z) <= 2.65) {
+              const shieldCap = Math.max(2.5, Math.round(ally.maxHp * 0.45));
+              const shieldAdd = Math.max(1.8, Math.round(ally.maxHp * 0.22));
+              ally.maxShield = Math.max(ally.maxShield, shieldCap);
+              if (ally.shield < shieldCap) {
+                ally.shield = Math.min(shieldCap, ally.shield + shieldAdd);
+                buffed++;
+              }
+            }
+          }
+          const wgx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(c.x)));
+          const wgz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(c.z)));
+          const wlv = this.playerGrid[wgz][wgx].level;
+          const [wwx, wwy, wwz] = gridToWorld('player', c.x, c.z, wlv);
+          this.visualQueue.push({ kind: 'shockwave', pos: [wwx, wwy + 0.55, wwz], color: 0xc084fc, radius: 3.1 });
+          if (buffed > 0) {
+            this.callouts.push({
+              id: this.calloutId++,
+              text: `SHIELD WEAVE ×${buffed}`,
+              color: '#c084fc',
+              worldX: wwx,
+              worldY: wwy + 1.2,
+              worldZ: wwz,
+              createdAt: this.elapsedTime,
+            });
+          }
         }
       }
 
@@ -3025,13 +3952,13 @@ export class QuantumFleetEngine {
         const gx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(c.x)));
         const lv = c.z >= 0 ? this.playerGrid[gz][gx].level : 0;
         const [wx, wy, wz] = gridToWorld('player', c.x, c.z, lv);
-        const isBig = c.type === 'boss' || c.type === 'siege';
+        const isBig = c.type === 'boss' || c.type === 'siege' || c.type === 'weaver';
         this.visualQueue.push({
           kind: 'explosion',
           pos: [wx, wy + 0.5, wz],
-          color: c.type === 'boss' ? 0xfbbf24 : c.type === 'siege' ? 0xf97316 : 0xf43f5e,
-          scale: c.type === 'boss' ? 2.2 : c.type === 'siege' ? 1.35 : 0.9,
-          count: c.type === 'boss' ? 44 : c.type === 'siege' ? 24 : 14,
+          color: c.type === 'boss' ? 0xfbbf24 : c.type === 'weaver' ? 0xc084fc : c.type === 'siege' ? 0xf97316 : 0xf43f5e,
+          scale: c.type === 'boss' ? 2.2 : c.type === 'siege' ? 1.35 : c.type === 'weaver' ? 1.25 : 0.9,
+          count: c.type === 'boss' ? 44 : c.type === 'siege' || c.type === 'weaver' ? 24 : 14,
           debris: isBig || c.elite,
         });
         if (c.type === 'boss') {
@@ -3041,13 +3968,22 @@ export class QuantumFleetEngine {
           this.addShake(0.55);
           quantumAudio.playOverdrive();
           this.showAlert('RIFT DREADNOUGHT BOSS DESTROYED! MASSIVE BOUNTY CLAIMED!', 'emerald', 3.4);
+          this.tryAwardLiveMedal('medal_boss_slayer');
+        }
+
+        // Overclocked Execution Perk: Elite/Weaver/Boss kills cut all Ordnance CDs by 2.5s & +14% Nova!
+        if (this.hasPerk('vanguard_bounty') && (c.elite || c.type === 'weaver' || c.type === 'boss')) {
+          (Object.keys(this.ordnanceCooldowns) as OrdnanceType[]).forEach((k) => {
+            this.ordnanceCooldowns[k] = Math.max(0, this.ordnanceCooldowns[k] - 2.5);
+          });
+          this.addNovaCharge(14);
         }
 
         const salvageMult = this.hasPerk('kinetic_salvage') ? 1.35 : 1.0;
         const aeGain = Math.round(c.aeReward * salvageMult);
         this.ae = Math.min(this.getMaxAe(), this.ae + aeGain);
         this.matchStats.kills += 1;
-        this.addNovaCharge(c.type === 'boss' ? 26 : c.elite || c.type === 'siege' ? 12 : 7);
+        this.addNovaCharge(c.type === 'boss' ? 26 : c.elite || c.type === 'siege' || c.type === 'weaver' ? 12 : 7);
         this.incrementCombo(c.type === 'boss' ? 4 : this.activeRiftEvent?.id === 'rift_surge' ? 2 : 1);
         this.awardScore(
           c.scoreValue,
@@ -3055,8 +3991,8 @@ export class QuantumFleetEngine {
           wx,
           wy + 1.0,
           wz,
-          c.type === 'boss' ? `BOSS SLAIN +${aeGain} AE` : `+${aeGain} AE`,
-          c.type === 'boss' ? '#fbbf24' : '#fb7185',
+          c.type === 'boss' ? `BOSS SLAIN +${aeGain} AE` : c.type === 'weaver' ? `WEAVER DOWN +${aeGain} AE` : `+${aeGain} AE`,
+          c.type === 'boss' ? '#fbbf24' : c.type === 'weaver' ? '#c084fc' : '#fb7185',
           isBig
         );
         this.creeps.splice(i, 1);
@@ -3068,10 +4004,46 @@ export class QuantumFleetEngine {
         continue;
       }
       if (c.slowTimer > 0) c.slowTimer = Math.max(0, c.slowTimer - dt);
+      if ((c.sidestepCooldown ?? 0) > 0) c.sidestepCooldown = Math.max(0, (c.sidestepCooldown ?? 0) - dt);
 
       const gz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(c.z)));
       const gx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(c.x)));
       const tile = this.playerGrid[gz][gx];
+
+      // Intelligent Lateral Flanking: agile units sidestep around Lv3+ Bunkers or active Barrier Domes!
+      if (
+        (c.type === 'drone' || c.type === 'bomber' || c.type === 'weaver') &&
+        c.z > 0.3 &&
+        c.z < GRID_SIZE - 1.4 &&
+        (c.sidestepCooldown ?? 0) <= 0
+      ) {
+        const aheadZ = Math.min(GRID_SIZE - 1, Math.round(c.z + 0.85));
+        const aheadTile = this.playerGrid[aheadZ][gx];
+        if (aheadTile.level >= 3 || aheadTile.barrierUntil > this.elapsedTime) {
+          const candidates: number[] = [];
+          if (gx > 0) candidates.push(gx - 1);
+          if (gx < GRID_SIZE - 1) candidates.push(gx + 1);
+          const bestAlt = candidates
+            .map((nx) => ({
+              nx,
+              score:
+                this.playerGrid[aheadZ][nx].level +
+                (this.playerGrid[aheadZ][nx].barrierUntil > this.elapsedTime ? 5 : 0) +
+                (this.ships.some((s) => s.x === nx && s.z === aheadZ) ? 2 : 0),
+            }))
+            .sort((a, b) => a.score - b.score)[0];
+          if (bestAlt && bestAlt.score < aheadTile.level + (aheadTile.barrierUntil > this.elapsedTime ? 5 : 0)) {
+            c.lane = bestAlt.nx;
+            c.sidestepCooldown = 3.2;
+          }
+        }
+      }
+
+      // Smoothly interpolate x toward target lane when flanking
+      if (Math.abs(c.x - c.lane) > 0.02) {
+        const dir = Math.sign(c.lane - c.x);
+        c.x += dir * Math.min(Math.abs(c.lane - c.x), 2.1 * dt);
+      }
 
       if (stasisMasteryDps > 0 && tile.stasisUntil > this.elapsedTime) {
         this.applyDamageToCreep(c, stasisMasteryDps * dt, false);
@@ -3235,6 +4207,25 @@ export class QuantumFleetEngine {
         if (gx >= 0 && gx < GRID_SIZE && gz >= 0 && gz < GRID_SIZE) {
           this.playerGrid[gz][gx].barrierUntil = this.elapsedTime + 0.35;
         }
+      } else if (obs.kind === 'vortex_field') {
+        // EMP Singularity Vortex: pulls raiders inward toward center, suppresses flanking, strips Void Shields & deals implosion DPS!
+        const ordnanceMult = 1 + this.profile.upgrades.ordnance * 0.12;
+        for (const c of this.creeps) {
+          if (c.hp <= 0) continue;
+          const dx = obs.x - c.x;
+          const dz = obs.z - c.z;
+          const d = Math.hypot(dx, dz);
+          if (d <= obs.radius) {
+            const pullStrength = c.type === 'boss' ? 0.55 : 1.65;
+            if (d > 0.12) {
+              c.x = Math.max(0, Math.min(GRID_SIZE - 1, c.x + (dx / d) * pullStrength * dt));
+              c.z = Math.max(0.05, Math.min(GRID_SIZE - 0.5, c.z + (dz / d) * pullStrength * dt));
+              c.lane = Math.round(c.x);
+            }
+            c.sidestepCooldown = Math.max(c.sidestepCooldown ?? 0, 1.4);
+            this.applyDamageToCreep(c, 1.85 * ordnanceMult * dt, true);
+          }
+        }
       } else if (obs.kind === 'rift_sweep') {
         if (!obs.triggered) {
           obs.triggered = true;
@@ -3380,7 +4371,7 @@ export class QuantumFleetEngine {
 
   private damageCore(amount: number): void {
     const finalDmg = this.stance === 'fortify' ? Math.max(1, Math.floor(amount * 0.7)) : amount;
-    this.coreHp = Math.max(0, this.coreHp - finalDmg);
+    this.coreHp = Math.max(this.tutorialActive ? 2 : 0, this.coreHp - finalDmg);
     const core = this.ships.find((s) => s.type === 'core');
     if (core) core.hp = this.coreHp;
     this.combo = 0;
@@ -3393,6 +4384,7 @@ export class QuantumFleetEngine {
     }
 
     quantumAudio.playCoreDamage();
+    this.coreDamagePulse = 1.0;
     this.addShake(0.55);
     this.hitstopTimer = 0.045;
 
@@ -3409,6 +4401,9 @@ export class QuantumFleetEngine {
     this.combo += steps;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
     this.comboTimer = 6.8;
+    if (this.combo >= 16) {
+      this.tryAwardLiveMedal('medal_combo_overlord');
+    }
 
     const comboObj = this.objectives.find((o) => o.id === 'obj_combo' && !o.completed);
     if (comboObj) {
@@ -3488,7 +4483,7 @@ export class QuantumFleetEngine {
   }
 
   private endMatch(victory: boolean, reason: string): void {
-    if (this.screen === 'gameover') return;
+    if (this.tutorialActive || this.screen === 'gameover') return;
     this.screen = 'gameover';
     quantumAudio.setCombatState(false);
     this.pendingPerkChoices = null;
@@ -3533,11 +4528,17 @@ export class QuantumFleetEngine {
       objectivesCompleted,
     };
 
-    const { profile: updatedProfile, rankedUp, isNewHighScore, bonusPtsEarned, bonusPtReasons } = recordMatch(
+    const extraMedalIds: string[] = [];
+    if (victory && (this.mode === 'standard' || this.mode === 'daily') && this.coreHp >= this.coreMaxHp) {
+      extraMedalIds.push('medal_unscathed');
+    }
+
+    const { profile: updatedProfile, rankedUp, isNewHighScore, bonusPtsEarned, bonusPtReasons, newMedals } = recordMatch(
       this.profile,
       record,
       xpEarned,
-      allObjectivesCompleted
+      allObjectivesCompleted,
+      extraMedalIds
     );
     this.profile = updatedProfile;
     this.onProfileUpdated(updatedProfile);
@@ -3559,6 +4560,7 @@ export class QuantumFleetEngine {
         rankedUp,
         bonusPtsEarned,
         bonusPtReasons,
+        newMedals,
       },
     };
 
@@ -3573,6 +4575,15 @@ export class QuantumFleetEngine {
     const enemySegmentsLeft = this.getEnemySegmentsLeft();
     const enemyShipsSunk = this.enemyWarships.filter((w) => w.sunk).length;
     const boss = this.creeps.find((c) => c.type === 'boss');
+    const today = getTodayDateKey();
+    const modeBest =
+      this.mode === 'endless'
+        ? this.profile.endlessHighScore
+        : this.mode === 'daily'
+          ? this.profile.dailyBestDate === today
+            ? this.profile.dailyBestScore
+            : 0
+          : this.profile.highScore;
 
     return {
       screen: this.screen,
@@ -3587,7 +4598,7 @@ export class QuantumFleetEngine {
       phaseDuration: PHASE_DURATIONS[this.phase],
       cycle: this.cycle,
       score: this.score,
-      highScore: Math.max(this.mode === 'endless' ? this.profile.endlessHighScore : this.profile.highScore, this.score),
+      highScore: Math.max(modeBest, this.score),
       combo: this.combo,
       maxCombo: this.maxCombo,
       multiplier: this.getMultiplier(),
@@ -3610,6 +4621,7 @@ export class QuantumFleetEngine {
         length: w.length,
       })),
       aiMode: this.aiMode,
+      aiTacticLabel: this.aiTacticLabel,
       nextPiece: this.nextPiece,
       heldPiece: this.heldPiece,
       canHold: this.canHold,
@@ -3626,15 +4638,48 @@ export class QuantumFleetEngine {
       activeObstaclesCount: this.obstacles.length,
       activeAsteroidsCount: this.obstacles.filter((o) => o.kind === 'asteroid').length,
       activeBeaconsCount: this.obstacles.filter((o) => o.kind === 'salvage_beacon').length,
-      activeBossHp: boss ? { hp: Math.max(0, Math.ceil(boss.hp)), maxHp: Math.ceil(boss.maxHp) } : null,
+      activeBossHp: boss
+        ? { hp: Math.max(0, Math.ceil(boss.hp)), maxHp: Math.ceil(boss.maxHp), phase2: Boolean(boss.bossPhase2) }
+        : null,
       alertBanner: this.alertBanner ? { text: this.alertBanner.text, tone: this.alertBanner.tone } : null,
+      medalToast: this.medalToast
+        ? { name: this.medalToast.name, rewardText: this.medalToast.rewardText, accent: this.medalToast.accent }
+        : null,
+      tacticalTip: this.computeTacticalTip(),
+      timeScale: this.timeScale,
+      coreDamagePulse: this.coreDamagePulse,
+      novaFlashPulse: this.novaFlashPulse,
       autoEngage: this.settings.autoEngage,
       cameraPreset: this.cameraPreset,
       novaCharge: Math.floor(this.novaCharge),
       hoveredTileInfo: this.computeHoveredTileInfo(),
       matchStats: { ...this.matchStats },
+      tutorial: this.getTutorialSnapshot(),
       gameOverData: this.gameOverData,
     };
+  }
+
+  private computeTacticalTip(): string | null {
+    if (this.screen !== 'playing' || !this.settings.tacticalTips || this.tutorialActive) return null;
+    if (this.novaCharge >= 100) {
+      return 'Nova Ready! Tap NOVA at top-right (or press X) to blast all enemies.';
+    }
+    if (this.enemyGrid.some((row) => row.some((c) => c.state === 'sonar'))) {
+      return 'Enemy ship spotted! Tap the glowing blue tile on the TOP grid to hit it.';
+    }
+    if (this.activeThreats.some((t) => t.kind === 'lockon' && t.urgency >= 0.3)) {
+      return 'Red target lock! Tap Shield Now above or move your ship off the red tile.';
+    }
+    if (this.obstacles.some((o) => o.kind === 'asteroid' && o.telegraph <= 0)) {
+      return 'Asteroid incoming! Tap Slam Now above to smash it for bonus points.';
+    }
+    if (this.ae >= 60 && this.ships.length < 5) {
+      return 'Plenty of Energy! Tap "Ships" below to add another auto-firing warship.';
+    }
+    if (this.elapsedTime < 28) {
+      return 'Tap the TOP red grid to hunt enemy ships · Tap the BOTTOM blue grid twice to drop a block.';
+    }
+    return `Goal: Destroy ${this.getEnemySegmentsLeft()} enemy ship parts on TOP grid (or clear ${Math.max(1, LINES_TARGET - this.linesCleared)} rows below).`;
   }
 
   private computeHoveredTileInfo(): HudSnapshot['hoveredTileInfo'] {

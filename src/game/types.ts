@@ -10,20 +10,38 @@ export const APP_ICON_URL = '/src/assets/images/quantum_fleet_icon_1796964750821
 
 export type TileModifier = 'normal' | 'thermal' | 'overcharge' | 'gravity' | 'relay' | 'repair';
 export type TetrominoKey = 'I' | 'L' | 'J' | 'T' | 'O' | 'S' | 'Z';
-export type ShipType = 'core' | 'interceptor' | 'frigate' | 'cruiser' | 'corsair' | 'dreadnought';
-export type OrdnanceType = 'sonar' | 'strike' | 'barrage' | 'overdrive' | 'stasis' | 'barrier';
-export type EnemyCreepType = 'drone' | 'raider' | 'siege' | 'bomber' | 'boss';
+export type ShipType = 'core' | 'interceptor' | 'frigate' | 'cruiser' | 'corsair' | 'arc_weaver' | 'dreadnought';
+export type OrdnanceType = 'sonar' | 'strike' | 'barrage' | 'overdrive' | 'stasis' | 'barrier' | 'vortex' | 'ion_lance';
+export type EnemyCreepType = 'drone' | 'raider' | 'siege' | 'bomber' | 'weaver' | 'boss';
 export type GamePhase = 'BUILD' | 'LOCKDOWN' | 'RIFT_SHIFT';
 export type GameScreen = 'title' | 'briefing' | 'playing' | 'paused' | 'gameover';
-export type GameMode = 'standard' | 'endless';
+export type GameMode = 'standard' | 'endless' | 'daily';
 export type TacticalStance = 'balanced' | 'assault' | 'fortify';
 export type AiMode = 'ADAPTIVE' | 'AGGRESSIVE' | 'DEFENSIVE';
 export type CameraPreset = 'auto' | 'overview' | 'trench' | 'top' | 'tactical' | 'cinematic';
 export type ActiveDockTab = 'sculpt' | 'fleet' | 'ordnance';
+export type TimeScale = 0.5 | 1 | 1.5;
+export type TargetPriority = 'auto' | 'heavy' | 'front';
 
 export type SectorId = 'cobalt_nebula' | 'helios_forge' | 'emerald_rift' | 'crimson_singularity' | 'sovereign_apex';
 export type SkillTier = 'cadet' | 'commander' | 'admiral' | 'apex';
 export type ThreatKind = 'none' | 'approach' | 'lockon' | 'asteroid' | 'sweep';
+
+export interface MedalDef {
+  id: string;
+  name: string;
+  description: string;
+  rewardText: string;
+  rewardPt: number;
+  accent: string;
+}
+
+export interface DailyChallengeInfo {
+  dateKey: string;
+  sectorId: SectorId;
+  skillTier: SkillTier;
+  codeName: string;
+}
 
 export interface SectorConfig {
   id: SectorId;
@@ -134,6 +152,7 @@ export interface FleetShip {
   tier: number;
   isFocusFire: boolean;
   carrierLinked: boolean;
+  targetPriority: TargetPriority;
 }
 
 export interface EnemyCreep {
@@ -157,6 +176,9 @@ export interface EnemyCreep {
   aeReward: number;
   elite: boolean;
   bossStrikeTimer: number;
+  bossPhase2?: boolean;
+  sidestepCooldown?: number;
+  supportTimer?: number;
 }
 
 export interface EnemyWarship {
@@ -177,7 +199,8 @@ export type ObstacleKind =
   | 'barrier_dome'
   | 'warp_mine'
   | 'shield_pylon'
-  | 'enemy_lock';
+  | 'enemy_lock'
+  | 'vortex_field';
 
 export interface DynamicObstacle {
   id: string;
@@ -280,7 +303,9 @@ export type VisualEffectEvent =
   | { kind: 'stasis_cast'; pos: [number, number, number] }
   | { kind: 'barrier_cast'; pos: [number, number, number] }
   | { kind: 'mine_blast'; pos: [number, number, number] }
-  | { kind: 'sovereign_nova'; pos: [number, number, number] };
+  | { kind: 'sovereign_nova'; pos: [number, number, number] }
+  | { kind: 'chain_arc'; points: Array<[number, number, number]>; color: number; crit?: boolean }
+  | { kind: 'ion_column'; board: 'player' | 'enemy'; laneX: number; zStart: number; zEnd: number; color: number };
 
 export interface ShipSpec {
   type: ShipType;
@@ -321,6 +346,8 @@ export interface UpgradeLevels {
   crit: number;
   stasis: number;
   tactics: number;
+  ordnance: number;
+  evolution: number;
 }
 
 export interface MatchRecord {
@@ -348,8 +375,12 @@ export interface PlayerProfile {
   upgradePoints: number;
   upgrades: UpgradeLevels;
   clearedSectors: SectorId[];
+  unlockedMedals: string[];
   highScore: number;
   endlessHighScore: number;
+  dailyBestScore: number;
+  dailyBestDate: string;
+  dailyCompletedDate: string;
   bestCombo: number;
   bestCycle: number;
   totalMatches: number;
@@ -370,6 +401,7 @@ export interface GameSettings {
   screenShake: boolean;
   cinematicTitle: boolean;
   autoEngage: boolean;
+  tacticalTips: boolean;
 }
 
 export interface ScoreBreakdown {
@@ -386,6 +418,7 @@ export interface ScoreBreakdown {
   rankedUp: boolean;
   bonusPtsEarned: number;
   bonusPtReasons: string[];
+  newMedals: MedalDef[];
 }
 
 export interface BriefingPreview {
@@ -395,6 +428,36 @@ export interface BriefingPreview {
   doctrineId: string;
   objectives: ObjectiveItem[];
   warshipBlueprint: Array<{ name: string; roleBonus: string; length: number }>;
+  dailyInfo?: DailyChallengeInfo;
+}
+
+export type TutorialStepId =
+  | 'move_rotate'
+  | 'slam'
+  | 'deploy'
+  | 'command_ship'
+  | 'defense_combo'
+  | 'sonar_strike'
+  | 'tempo_stance'
+  | 'nova';
+
+export interface TutorialStepDef {
+  id: TutorialStepId;
+  title: string;
+  controls: string;
+  action: string;
+  actualEffect: string;
+  suggestedTab: ActiveDockTab;
+  accent: string;
+}
+
+export interface TutorialState {
+  active: boolean;
+  stepIndex: number;
+  totalSteps: number;
+  completed: boolean;
+  step: TutorialStepDef;
+  subProgress?: string;
 }
 
 export interface HudSnapshot {
@@ -426,6 +489,7 @@ export interface HudSnapshot {
   enemyShipsTotal: number;
   enemyWarships: Array<{ id: string; name: string; roleBonus: string; sunk: boolean; remaining: number; length: number }>;
   aiMode: AiMode;
+  aiTacticLabel: string;
   nextPiece: TetrominoKey;
   heldPiece: TetrominoKey | null;
   canHold: boolean;
@@ -442,8 +506,13 @@ export interface HudSnapshot {
   activeObstaclesCount: number;
   activeAsteroidsCount: number;
   activeBeaconsCount: number;
-  activeBossHp: { hp: number; maxHp: number } | null;
+  activeBossHp: { hp: number; maxHp: number; phase2: boolean } | null;
   alertBanner: { text: string; tone: 'cyan' | 'amber' | 'rose' | 'emerald' } | null;
+  medalToast: { name: string; rewardText: string; accent: string } | null;
+  tacticalTip: string | null;
+  timeScale: TimeScale;
+  coreDamagePulse: number;
+  novaFlashPulse: number;
   autoEngage: boolean;
   cameraPreset: CameraPreset;
   novaCharge: number;
@@ -462,6 +531,7 @@ export interface HudSnapshot {
     blocksCountered: number;
     minesDetonated: number;
   };
+  tutorial: TutorialState | null;
   gameOverData: {
     victory: boolean;
     reason: string;
@@ -812,6 +882,21 @@ export const SHIP_SPECS: Record<ShipType, ShipSpec> = {
     accent: '#fbbf24',
     hex: 0xfbbf24,
   },
+  arc_weaver: {
+    type: 'arc_weaver',
+    name: 'Tesla Arc Destroyer',
+    shortName: 'Arc Destroyer',
+    weaponName: 'Chain-Lightning Tesla Coils',
+    tacticRole: 'Jumps across 3–5 targets, shreds Void Shields (1.5×) & micro-stuns!',
+    cost: 54,
+    maxHp: 6,
+    damage: 2.35,
+    fireRate: 0.96,
+    range: 6.0,
+    moveDesc: 'Moves up to 2 tiles in any direction. Multi-target shield breaker.',
+    accent: '#2dd4bf',
+    hex: 0x2dd4bf,
+  },
   dreadnought: {
     type: 'dreadnought',
     name: 'Valkyrie Dreadnought',
@@ -826,6 +911,37 @@ export const SHIP_SPECS: Record<ShipType, ShipSpec> = {
     moveDesc: 'Omni-directional capital ship with dual-target flak.',
     accent: '#f43f5e',
     hex: 0xf43f5e,
+  },
+};
+
+export const MK_EVOLUTION_INFO: Record<ShipType, { mk2: string; mk3: string }> = {
+  core: {
+    mk2: 'Extended Carrier Link (2-tile aura) + Twin Harmonic Pulse Bolts',
+    mk3: 'Apex Execution (+35% DMG <35% HP) + Enhanced Sovereign Aura',
+  },
+  interceptor: {
+    mk2: 'Triple-Bolt Burst — bonus arc shot hits a nearby secondary target',
+    mk3: 'Apex Execution (+12% Crit, +35% execute DMG) + Quad Burst',
+  },
+  frigate: {
+    mk2: 'Overcharged Piercing Rail — shreds shields & marks pierced foes (+30% DMG)',
+    mk3: 'Apex Hyper-Rail (+12% Crit, +35% execute DMG & wider shock cone)',
+  },
+  cruiser: {
+    mk2: 'Cluster Plasma Mortar — wider 2.2-tile splash + heavier Plasma Burn',
+    mk3: 'Apex Thermobaric Shell (+12% Crit, +35% execute DMG & shrapnel burst)',
+  },
+  corsair: {
+    mk2: 'Cryo-Shatter Lance — applies 2.5s Cryo Slow + bonus damage vs marked targets',
+    mk3: 'Apex Void-Bane (+12% Crit, +35% execute DMG & extended Vulnerability)',
+  },
+  arc_weaver: {
+    mk2: '4-Target Tesla Cascade — +1 chain jump & spreads Vulnerability mark',
+    mk3: 'Apex Storm Coil — 5-target chain lightning + +12% Crit & execution surge',
+  },
+  dreadnought: {
+    mk2: 'Dual Auto-Flak Battery — intercepts 2 asteroids/drones per volley',
+    mk3: 'Apex Capital Annihilator (+12% Crit, +35% execute DMG & rapid siege salvo)',
   },
 };
 
@@ -896,6 +1012,28 @@ export const ORDNANCE_SPECS: Record<OrdnanceType, OrdnanceSpec> = {
     description: 'Deploys a 12s Hard-Light Dome that blocks sweeps, enemy locks & shatters asteroids.',
     accent: '#2dd4bf',
   },
+  vortex: {
+    type: 'vortex',
+    name: 'EMP Singularity Vortex',
+    shortName: 'Vortex',
+    hotkey: '7',
+    cost: 42,
+    cooldown: 9.5,
+    targetBoard: 'player',
+    description: 'Creates a 4.5s gravity well on Allied Grid that pulls raiders inward, strips Void Shields & deals implosion DMG.',
+    accent: '#c084fc',
+  },
+  ion_lance: {
+    type: 'ion_lance',
+    name: 'Orbital Ion Lance',
+    shortName: 'Ion Lance',
+    hotkey: '8',
+    cost: 46,
+    cooldown: 8.5,
+    targetBoard: 'either',
+    description: 'Full-column orbital beam! Slices every raider/asteroid on Allied Grid OR pierces 3 tiles on Enemy Grid.',
+    accent: '#38bdf8',
+  },
 };
 
 export const ALL_PERKS: SynergyPerk[] = [
@@ -941,6 +1079,110 @@ export const ALL_PERKS: SynergyPerk[] = [
     description: 'Increases all arcade score gains by 35% and slows combo decay.',
     accent: '#f43f5e',
   },
+  {
+    id: 'chain_overload',
+    name: 'Arc Cascade',
+    tag: 'Crit Chain Lightning',
+    description: 'Every Critical Hit arcs lightning to 1 nearby raider for 55% bonus damage & shield shred.',
+    accent: '#2dd4bf',
+  },
+  {
+    id: 'tectonic_bastion',
+    name: 'Tectonic Reactive Armor',
+    tag: 'Slam Shield + Repair',
+    description: 'Slamming terrain shields nearby ships within 2 tiles for 2.5s and repairs damaged hulls by +1 HP.',
+    accent: '#60a5fa',
+  },
+  {
+    id: 'vanguard_bounty',
+    name: 'Overclocked Execution',
+    tag: '-2.5s CD on Heavy Kill',
+    description: 'Destroying an Elite, Shield Weaver, or Boss cuts all Ordnance cooldowns by 2.5s and grants +14% Nova.',
+    accent: '#fb923c',
+  },
+];
+
+export const COMMANDER_MEDALS: MedalDef[] = [
+  {
+    id: 'medal_perfect_slam',
+    name: 'Kinetic Interceptor',
+    description: 'Land 3 Perfect Counter-Slams against Asteroids or Warp Mines in a single match.',
+    rewardText: '+1 Upgrade PT',
+    rewardPt: 1,
+    accent: '#22d3ee',
+  },
+  {
+    id: 'medal_aegis_bastion',
+    name: 'Aegis Bastion',
+    description: 'Counter-Block 3 Enemy Orbital Locks or Rift Sweeps in one match.',
+    rewardText: '+1 Upgrade PT',
+    rewardPt: 1,
+    accent: '#2dd4bf',
+  },
+  {
+    id: 'medal_combo_overlord',
+    name: 'Hyper-Combo Overlord',
+    description: 'Reach a 16× or higher Combat Combo streak.',
+    rewardText: '+1 Upgrade PT',
+    rewardPt: 1,
+    accent: '#fbbf24',
+  },
+  {
+    id: 'medal_nova_architect',
+    name: 'Sovereign Nova Architect',
+    description: 'Charge and unleash the Sovereign Quantum Nova [X] ultimate.',
+    rewardText: '+1 Upgrade PT',
+    rewardPt: 1,
+    accent: '#e879f9',
+  },
+  {
+    id: 'medal_mk3_flagship',
+    name: 'Apex Flagship Engineer',
+    description: 'Promote any allied combat vessel all the way to Mk III veteran tier.',
+    rewardText: '+1 Upgrade PT',
+    rewardPt: 1,
+    accent: '#38bdf8',
+  },
+  {
+    id: 'medal_boss_slayer',
+    name: 'Dreadnought Slayer',
+    description: 'Defeat an enraged Phase II Rift Dreadnought Boss.',
+    rewardText: '+1 Upgrade PT',
+    rewardPt: 1,
+    accent: '#f43f5e',
+  },
+  {
+    id: 'medal_unscathed',
+    name: 'Untouched Sovereign',
+    description: 'Win a Campaign or Daily Operation with full Sovereign Carrier Core HP.',
+    rewardText: '+1 Upgrade PT',
+    rewardPt: 1,
+    accent: '#34d399',
+  },
+  {
+    id: 'medal_apex_victor',
+    name: 'Apex Grandmaster',
+    description: 'Achieve Victory on Admiral or Apex competitive skill tier.',
+    rewardText: '+1 Upgrade PT',
+    rewardPt: 1,
+    accent: '#fb923c',
+  },
+  {
+    id: 'medal_endless_titan',
+    name: 'Endless Surge Titan',
+    description: 'Survive to Cycle 5 or higher in Endless Surge mode.',
+    rewardText: '+1 Upgrade PT',
+    rewardPt: 1,
+    accent: '#c084fc',
+  },
+  {
+    id: 'medal_sector_master',
+    name: 'Galactic Conqueror',
+    description: 'Clear all 5 Cosmic Sectors in Tactical Campaign.',
+    rewardText: '+2 Upgrade PT',
+    rewardPt: 2,
+    accent: '#fde047',
+  },
 ];
 
 export const TETROMINO_SHAPES: Record<TetrominoKey, Array<[number, number]>> = {
@@ -952,3 +1194,87 @@ export const TETROMINO_SHAPES: Record<TetrominoKey, Array<[number, number]>> = {
   S: [[0, 0], [1, 0], [-1, 1], [0, 1]],
   Z: [[-1, 0], [0, 0], [0, 1], [1, 1]],
 };
+
+export const TUTORIAL_STEPS: TutorialStepDef[] = [
+  {
+    id: 'move_rotate',
+    title: '1. Aim & Rotate Tetromino',
+    controls: 'W A S D / Arrows / Click Tile · R Rotate',
+    action: 'Move the glowing cyan tetromino blueprint on the Lower Allied Grid, then press [R] (or click Rotate) to spin it 90°.',
+    actualEffect:
+      'Tetrominoes sculpt 3D terrain elevation on your board. High tiles give ships +15% weapon damage per level, and filling a full 8-tile row or column triggers a Tectonic Line Clear!',
+    suggestedTab: 'sculpt',
+    accent: '#22d3ee',
+  },
+  {
+    id: 'slam',
+    title: '2. Slam Terrain & Build Bunkers',
+    controls: 'Space · or Click "Slam Terrain"',
+    action: 'Press [Space] (or click Slam Terrain in the dock below) to drop the piece onto the Lower Allied Grid.',
+    actualEffect:
+      'Physically raises 3D tiles, grants instant Aether (AE) & Score, stuns enemies beneath the drop, shatters incoming asteroids for Perfect Counters, and clears full rows/columns for Synergy Perks.',
+    suggestedTab: 'sculpt',
+    accent: '#38bdf8',
+  },
+  {
+    id: 'deploy',
+    title: '3. Deploy a Specialized Warship',
+    controls: '2. Fleet Tab → Pick Ship → Click Lower Grid',
+    action: 'Select any warship in the Fleet dock (e.g., Pulse Interceptor or Tesla Arc) and click an open tile on your Lower Allied Grid.',
+    actualEffect:
+      'Live raiders are approaching! Watch your new 3D warship automatically swivel turrets and open fire. Placing next to the Carrier or a Relay grants +15% Carrier Link fire rate.',
+    suggestedTab: 'fleet',
+    accent: '#34d399',
+  },
+  {
+    id: 'command_ship',
+    title: '4. Move & Evolve Warships (Mk II)',
+    controls: 'Click Ship → [U] Upgrade or Click Green Hex',
+    action: 'Click one of your allied ships to inspect its green chess-style move hexes, then Upgrade it to Mk II ([U] / Upgrade button) or move it to a green tile.',
+    actualEffect:
+      'Mk II & Mk III evolutions unlock dramatic weapon upgrades (triple-burst bolts, armor-piercing railguns, cluster mortars & chained lightning) plus +2 Max HP and a fresh energy shield.',
+    suggestedTab: 'fleet',
+    accent: '#fbbf24',
+  },
+  {
+    id: 'defense_combo',
+    title: '5. Counter-Block & Elemental Combos',
+    controls: '[6] Barrier Dome · [5] Cryo Stasis · [7] EMP Vortex',
+    action: 'Arm Barrier Dome [6] on the glowing crimson Enemy Target Lock tile — or drop Cryo Stasis [5] / EMP Vortex [7] on approaching raiders on your Lower Grid.',
+    actualEffect:
+      'Barrier Domes deflect orbital locks for +350 PTS Counter-Blocks! Freezing enemies in Cryo Stasis enables Cryo-Shatter (+35% DMG), while EMP Vortex pulls squads inward for Vortex Overload (+30% DMG).',
+    suggestedTab: 'ordnance',
+    accent: '#f43f5e',
+  },
+  {
+    id: 'sonar_strike',
+    title: '6. Hunt Hidden Enemy Warships',
+    controls: '[1] Quantum Sonar → [2] Orbital Strike (Upper Grid)',
+    action: 'Arm Quantum Sonar [1] and click the Upper Enemy Grid to reveal hidden hulls, then fire Orbital Strike [2] (or simply click) on a glowing cyan contact!',
+    actualEffect:
+      'Direct warship hull hits deal massive damage, refund +12 AE, halve Strike cooldown, and disable enemy armada buffs. Sinking all 4 hidden warships wins the mission!',
+    suggestedTab: 'ordnance',
+    accent: '#06b6d4',
+  },
+  {
+    id: 'tempo_stance',
+    title: '7. Stance, 0.5× Slow-Mo & Camera',
+    controls: '[T] Stance · [Tab] 0.5× Slow-Mo · [Q]/[V] Camera',
+    action: 'Toggle your Fleet Stance with [T] (Overclock / Fortify / Balanced) OR tap [Tab] to engage 0.5× Tactical Slow-Mo Focus.',
+    actualEffect:
+      'Overclock boosts fire rate +30% & Crit +15%; Fortify boosts Armor +35% & AE Regen +40%. Slow-Mo [Tab] lets you counter-block hectic boss waves with surgical precision.',
+    suggestedTab: 'ordnance',
+    accent: '#c084fc',
+  },
+  {
+    id: 'nova',
+    title: '8. Unleash Sovereign Quantum Nova',
+    controls: '[X] · or Click "NOVA READY (X)" Top-Right',
+    action: 'Your Sovereign Quantum Nova is charged to 100%! Press [X] (or click NOVA READY at top-right) to obliterate the incoming squad and asteroid.',
+    actualEffect:
+      'Detonates a full-arena shockwave that vaporizes asteroids & enemy locks, strips Void Shields, blasts every raider, shields your entire fleet for 5.5s, and pings 2 hidden enemy hulls!',
+    suggestedTab: 'ordnance',
+    accent: '#fbbf24',
+  },
+];
+

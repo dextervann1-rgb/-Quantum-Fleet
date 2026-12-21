@@ -114,11 +114,11 @@ interface FlashLightSlot {
 }
 
 const CAMERA_PRESETS: Record<Exclude<CameraPreset, 'auto'>, { pos: [number, number, number]; target: [number, number, number] }> = {
-  overview: { pos: [0, 19.5, 22.5], target: [0, 0.3, 0.4] },
-  trench: { pos: [13.8, 11.5, 16], target: [0, 0.45, 0.2] },
-  top: { pos: [0, 29, 4.2], target: [0, 0, 0] },
-  tactical: { pos: [-13, 15, 18], target: [0, 0.35, 0.4] },
-  cinematic: { pos: [12, 16, 21], target: [0, 0.45, 0.2] },
+  overview: { pos: [0, 21.8, 21.6], target: [0, 0.35, 1.8] },
+  trench: { pos: [15.5, 12.2, 16.5], target: [0, 0.65, 2.0] },
+  top: { pos: [0, 29.5, 5.2], target: [0, 0, 1.2] },
+  tactical: { pos: [-14.2, 16.4, 18.2], target: [0, 0.4, 1.5] },
+  cinematic: { pos: [13.2, 16.8, 20.6], target: [0, 0.5, 1.4] },
 };
 
 const MAX_PARTICLES = 900;
@@ -203,11 +203,12 @@ export class QuantumSceneController {
   private fireballGeo: THREE.IcosahedronGeometry;
 
   // Auto-Director & OrbitControls harmony
-  private desiredCamPos = new THREE.Vector3(0, 19.5, 22.5);
-  private desiredCamTarget = new THREE.Vector3(0, 0.3, 0.4);
+  private desiredCamPos = new THREE.Vector3(0, 21.8, 21.6);
+  private desiredCamTarget = new THREE.Vector3(0, 0.35, 1.8);
   private isTransitioningCam = false;
   private manualOverrideTimer = 0;
   private lastPreset: CameraPreset = 'auto';
+  private dockOpen = true;
 
   private _raycaster = new THREE.Raycaster();
   private _pointerNdc = new THREE.Vector2();
@@ -230,6 +231,7 @@ export class QuantumSceneController {
   private handlePointerMoveBound: (e: PointerEvent) => void;
   private handlePointerDownBound: (e: PointerEvent) => void;
   private handlePointerUpBound: (e: PointerEvent) => void;
+  private handleContextMenuBound: (e: MouseEvent) => void;
   private handleContextLostBound: (e: Event) => void;
 
   constructor(
@@ -266,19 +268,19 @@ export class QuantumSceneController {
     this.scene.fog = new THREE.FogExp2(0x040711, 0.012);
 
     this.camera = new THREE.PerspectiveCamera(44, width / height, 0.2, 240);
-    this.camera.position.set(0, 19.5, 22.5);
+    this.camera.position.set(0, 21.8, 21.6);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.075;
-    this.controls.maxPolarAngle = Math.PI * 0.46;
+    this.controls.maxPolarAngle = Math.PI * 0.45;
     this.controls.minPolarAngle = 0.14;
-    this.controls.minDistance = 11;
-    this.controls.maxDistance = 46;
-    this.controls.target.set(0, 0.3, 0.4);
+    this.controls.minDistance = 12;
+    this.controls.maxDistance = 58;
+    this.controls.target.set(0, 0.35, 1.4);
     this.controls.addEventListener('start', () => {
       this.isTransitioningCam = false;
-      this.manualOverrideTimer = 6.0;
+      this.manualOverrideTimer = 6.5;
     });
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -442,15 +444,36 @@ export class QuantumSceneController {
     this.handlePointerMoveBound = (e) => this.onPointerMove(e);
     this.handlePointerDownBound = (e) => this.onPointerDown(e);
     this.handlePointerUpBound = (e) => this.onPointerUp(e);
+    this.handleContextMenuBound = (e) => {
+      e.preventDefault();
+      if (this.engine.screen === 'playing') {
+        const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+        if (dist <= 6) {
+          this.engine.cancelActiveModes();
+        }
+      }
+    };
     this.handleContextLostBound = (e) => e.preventDefault();
 
     window.addEventListener('resize', this.handleResizeBound);
     this.renderer.domElement.addEventListener('pointermove', this.handlePointerMoveBound);
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDownBound);
     this.renderer.domElement.addEventListener('pointerup', this.handlePointerUpBound);
+    this.renderer.domElement.addEventListener('contextmenu', this.handleContextMenuBound);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLostBound);
 
     this.startLoop();
+  }
+
+  public setDockOpen(open: boolean): void {
+    this.dockOpen = open;
+  }
+
+  public resetCameraView(): void {
+    this.manualOverrideTimer = 0;
+    this.engine.setCameraPreset('auto');
+    this.lastPreset = 'auto';
+    this.isTransitioningCam = false;
   }
 
   public updateSettings(settings: GameSettings): void {
@@ -1161,37 +1184,45 @@ export class QuantumSceneController {
       this.controls.target.set(0, 1.2, this.engine.screen === 'briefing' ? -3.2 : 1.5);
       this.isTransitioningCam = false;
     } else if (this.engine.cameraPreset === 'auto' && this.engine.screen === 'playing' && this.manualOverrideTimer <= 0) {
-      const aspect = Math.max(0.65, this.camera.aspect);
-      // Keep both grids and the center trench legible on phones/tablets instead of
-      // zooming so far out that the battlefield becomes a tiny strip.
-      const portraitZoom = aspect < 1.15 ? 1.16 : aspect < 1.45 ? 1.08 : 1.0;
+      const aspect = Math.max(0.42, this.camera.aspect);
+      const isPortrait = aspect < 0.88;
+      // Fit BOTH 8x8 grids edge-to-edge on portrait phones, tablets, and desktop widescreens
+      const aspectScale = isPortrait
+        ? Math.min(1.92, 0.96 / aspect)
+        : aspect < 1.38
+          ? Math.min(1.38, 1.38 / aspect)
+          : aspect > 2.05
+            ? 1.06
+            : 1.0;
+      const dockShiftZ = this.dockOpen ? (isPortrait ? 1.15 : 1.05) : 0.35;
+      const dockLiftY = this.dockOpen ? (isPortrait ? 0.9 : 0.85) : 0;
       const hint = this.engine.directorHint;
-      const punch = hint.zoomPunch * 2.1;
+      const punch = hint.zoomPunch * 1.25;
 
-      let baseY = 19.2 * portraitZoom - punch * 0.55;
-      let baseZ = 22.0 * portraitZoom - punch * 0.8;
-      let baseX = hint.focusX * 1.05 + Math.sin(t * 0.24) * 0.8;
-      let targetZ = hint.focusZ * 0.7;
+      let baseY = (isPortrait ? 22.8 : 19.6 + dockLiftY) * aspectScale - punch * 0.5;
+      let baseZ = (isPortrait ? 17.4 : 19.6 + dockLiftY * 0.4) * aspectScale - punch * 0.65;
+      let baseX = hint.focusX * (isPortrait ? 0.4 : 0.8) + Math.sin(t * 0.18) * 0.32;
+      let targetZ = (isPortrait ? 0.55 : 0.25) + dockShiftZ + hint.focusZ * 0.24;
 
       if (hint.boardBias === 'enemy') {
-        baseY = 18.4 * portraitZoom - punch * 0.5;
-        baseZ = 19.6 * portraitZoom - punch * 0.7;
-        targetZ = -1.05;
+        baseY = (isPortrait ? 22.0 : 19.0 + dockLiftY * 0.6) * aspectScale - punch * 0.45;
+        baseZ = (isPortrait ? 15.6 : 17.4 + dockLiftY * 0.3) * aspectScale - punch * 0.55;
+        targetZ = (isPortrait ? -0.45 : -0.7) + dockShiftZ * 0.45;
       } else if (hint.boardBias === 'player') {
-        baseY = 18.6 * portraitZoom - punch * 0.5;
-        baseZ = 22.2 * portraitZoom - punch * 0.7;
-        targetZ = 2.45;
+        baseY = (isPortrait ? 21.8 : 18.8 + dockLiftY) * aspectScale - punch * 0.45;
+        baseZ = (isPortrait ? 18.4 : 20.4 + dockLiftY * 0.4) * aspectScale - punch * 0.55;
+        targetZ = (isPortrait ? 1.65 : 1.75) + dockShiftZ * 0.55;
       }
 
-      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, baseX, 3.2, dt);
-      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, baseY, 3.2, dt);
-      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, baseZ, 3.2, dt);
-      this.controls.target.x = THREE.MathUtils.damp(this.controls.target.x, hint.focusX * 0.6, 3.8, dt);
-      this.controls.target.y = THREE.MathUtils.damp(this.controls.target.y, 0.3, 3.8, dt);
-      this.controls.target.z = THREE.MathUtils.damp(this.controls.target.z, targetZ, 3.8, dt);
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, baseX, 3.8, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, baseY, 3.8, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, baseZ, 3.8, dt);
+      this.controls.target.x = THREE.MathUtils.damp(this.controls.target.x, hint.focusX * (isPortrait ? 0.22 : 0.4), 4.4, dt);
+      this.controls.target.y = THREE.MathUtils.damp(this.controls.target.y, 0.35, 4.4, dt);
+      this.controls.target.z = THREE.MathUtils.damp(this.controls.target.z, targetZ, 4.4, dt);
     } else if (this.engine.cameraPreset === 'cinematic' && this.engine.screen === 'playing' && !this.isTransitioningCam) {
-      const targetX = Math.sin(t * 0.28) * 9.5;
-      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, targetX, 1.2, dt);
+      const targetX = Math.sin(t * 0.24) * 8.5;
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, targetX, 1.4, dt);
     } else if (this.isTransitioningCam) {
       this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this.desiredCamPos.x, 5.5, dt);
       this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this.desiredCamPos.y, 5.5, dt);
@@ -1212,13 +1243,30 @@ export class QuantumSceneController {
       this.camera.position.y += (Math.random() - 0.5) * s * 0.65;
     }
 
+    // Dynamic cinematic FOV: slightly wider on portrait mobile so both grids fill the battle view
+    const baseFov = this.camera.aspect < 0.88 ? 48 : 44;
+    const targetFov =
+      this.engine.screen === 'playing'
+        ? this.engine.timeScale < 1
+          ? baseFov - 2.6
+          : this.engine.novaFlashPulse > 0.2 || this.engine.directorHint.zoomPunch > 0.45
+            ? baseFov + 3.2
+            : baseFov
+        : baseFov;
+    const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5.5, dt);
+    if (Math.abs(nextFov - this.camera.fov) > 0.01) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
+
     const riftMat = this.riftCurtain.material as THREE.MeshBasicMaterial;
     riftMat.opacity = 0.11 + Math.sin(t * 2.4) * 0.04 + (this.engine.phase === 'RIFT_SHIFT' ? 0.12 : 0);
     riftMat.color.setHex(
       this.engine.phase === 'LOCKDOWN' ? 0xf43f5e : this.engine.phase === 'RIFT_SHIFT' ? 0xfbbf24 : 0xa855f7
     );
 
-    this.syncTiles(dt, t);
+    const vfxDt = dt * (this.engine.screen === 'playing' ? this.engine.timeScale : 1);
+    this.syncTiles(vfxDt, t);
     this.syncGhostPiece(t);
     this.syncShips(t);
     this.syncCarrierLinks();
@@ -1226,7 +1274,7 @@ export class QuantumSceneController {
     this.syncObstacles(t);
     this.syncIndicators(t);
     this.consumeVisualQueue();
-    this.updateVfx(dt);
+    this.updateVfx(vfxDt);
     this.syncOverlayElements();
   }
 
@@ -1719,16 +1767,28 @@ export class QuantumSceneController {
           core.rotation.y = -t * 6;
           core.position.y = 0.55 + Math.sin(t * 16) * 0.14;
         }
-      } else if (obs.kind === 'emp_storm' || obs.kind === 'stasis_field' || obs.kind === 'barrier_dome') {
+      } else if (obs.kind === 'emp_storm' || obs.kind === 'stasis_field' || obs.kind === 'barrier_dome' || obs.kind === 'vortex_field') {
         const gx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(obs.x)));
         const gz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(obs.z)));
         const h = this.playerCurrentHeights[gz][gx];
         const [wx, , wz] = gridToWorld('player', obs.x, obs.z, 0);
         grp.position.set(wx, obs.kind === 'emp_storm' ? 0.2 : h - 0.06, wz);
+        const speedMult = obs.kind === 'vortex_field' ? 3.2 : 1.0;
         const ring = grp.getObjectByName('spinRing');
-        if (ring) ring.rotation.y = t * 2.0;
+        if (ring) {
+          ring.rotation.y = t * 2.0 * speedMult;
+          if (obs.kind === 'vortex_field') {
+            const pulse = 1 + Math.sin(t * 11) * 0.12;
+            ring.scale.set(3.0 * pulse, 3.0 * pulse, 3.0 * pulse);
+          }
+        }
         const ring2 = grp.getObjectByName('spinRock');
-        if (ring2) ring2.rotation.y = -t * 2.6;
+        if (ring2) {
+          ring2.rotation.y = -t * 2.6 * speedMult;
+          if (obs.kind === 'vortex_field') {
+            ring2.rotation.x = t * 4.2;
+          }
+        }
       } else if (obs.kind === 'rift_sweep') {
         const [wx] = gridToWorld('player', obs.lane, 3.5, 0);
         grp.position.set(wx, 0.55, PLAYER_BOARD_Z);
@@ -1763,15 +1823,20 @@ export class QuantumSceneController {
               ? 0x60a5fa
               : this.engine.ordnanceMode === 'barrier'
                 ? 0x2dd4bf
-                : this.engine.deployMode
-                  ? 0x34d399
-                  : 0x22d3ee
+                : this.engine.ordnanceMode === 'vortex'
+                  ? 0xc084fc
+                  : this.engine.ordnanceMode === 'ion_lance'
+                    ? 0x38bdf8
+                    : this.engine.deployMode
+                      ? 0x34d399
+                      : 0x22d3ee
       );
 
       const showArea =
         this.engine.ordnanceMode === 'sonar' ||
         this.engine.ordnanceMode === 'barrage' ||
-        this.engine.ordnanceMode === 'stasis';
+        this.engine.ordnanceMode === 'stasis' ||
+        this.engine.ordnanceMode === 'vortex';
       this.blastReticle.visible = showArea;
       if (showArea) {
         this.blastReticle.position.set(wx, lv + 0.08, wz);
@@ -1780,7 +1845,9 @@ export class QuantumSceneController {
             ? 0x22d3ee
             : this.engine.ordnanceMode === 'stasis'
               ? 0x60a5fa
-              : 0xe879f9
+              : this.engine.ordnanceMode === 'vortex'
+                ? 0xc084fc
+                : 0xe879f9
         );
       }
     } else {
@@ -1814,7 +1881,9 @@ export class QuantumSceneController {
               ? 6.6
               : this.engine.deployMode === 'corsair'
                 ? 5.6
-                : 8.2;
+                : this.engine.deployMode === 'arc_weaver'
+                  ? 6.0
+                  : 8.2;
       this.rangePreviewRing.visible = true;
       this.rangePreviewRing.position.set(wx, h + 0.06, wz);
       this.rangePreviewRing.scale.setScalar(baseRange * TILE_STEP);
@@ -2036,6 +2105,56 @@ export class QuantumSceneController {
       this.spawnParticles(ev.pos, 0xfbbf24, 68, 9.5);
       this.spawnParticles(ev.pos, 0x22d3ee, 48, 7.8);
       this.triggerFlashLight(ev.pos, 0xfbbf24, 60, 0.9);
+    } else if (ev.kind === 'chain_arc') {
+      // Jagged multi-segment Tesla chain-lightning arcs jumping across targets!
+      const pts = ev.points;
+      const wCore = ev.crit ? 0.07 : 0.048;
+      const wOuter = ev.crit ? 0.19 : 0.13;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const mid1: [number, number, number] = [
+          a[0] + (b[0] - a[0]) * 0.34 + (Math.random() - 0.5) * 0.45,
+          a[1] + (b[1] - a[1]) * 0.34 + 0.25 + (Math.random() - 0.5) * 0.25,
+          a[2] + (b[2] - a[2]) * 0.34 + (Math.random() - 0.5) * 0.45,
+        ];
+        const mid2: [number, number, number] = [
+          a[0] + (b[0] - a[0]) * 0.68 + (Math.random() - 0.5) * 0.45,
+          a[1] + (b[1] - a[1]) * 0.68 + 0.22 + (Math.random() - 0.5) * 0.25,
+          a[2] + (b[2] - a[2]) * 0.68 + (Math.random() - 0.5) * 0.45,
+        ];
+        const segs: Array<[[number, number, number], [number, number, number]]> = [
+          [a, mid1],
+          [mid1, mid2],
+          [mid2, b],
+        ];
+        for (const [s0, s1] of segs) {
+          this.spawnBeam(s0, s1, 0xffffff, wCore, 0.19);
+          this.spawnBeam(s0, s1, ev.color, wOuter, 0.25);
+        }
+        this.spawnParticles(b, ev.color, ev.crit ? 14 : 9, 4.2);
+        this.spawnParticles(b, 0xffffff, 4, 3.0);
+        this.spawnShockwave(b, ev.color, ev.crit ? 1.35 : 0.95, 0.24);
+      }
+      if (pts.length > 1) {
+        this.triggerFlashLight(pts[1], ev.color, ev.crit ? 26 : 18, 0.22);
+      }
+    } else if (ev.kind === 'ion_column') {
+      // Towering Orbital Ion Lance slicing an entire battlefield column!
+      const midZ = (ev.zStart + ev.zEnd) * 0.5;
+      const skyTop: [number, number, number] = [ev.laneX, 18.5, midZ];
+      const groundMid: [number, number, number] = [ev.laneX, 0.7, midZ];
+      this.spawnBeam(skyTop, groundMid, 0xffffff, 0.22, 0.44);
+      this.spawnBeam(skyTop, groundMid, ev.color, 0.56, 0.54);
+      this.spawnBeam([ev.laneX, 0.85, ev.zStart], [ev.laneX, 0.85, ev.zEnd], 0xffffff, 0.18, 0.48);
+      this.spawnBeam([ev.laneX, 0.85, ev.zStart], [ev.laneX, 0.85, ev.zEnd], ev.color, 0.48, 0.58);
+      for (let i = 0; i < 4; i++) {
+        const z = ev.zStart + ((ev.zEnd - ev.zStart) * i) / 3;
+        this.spawnShockwave([ev.laneX, 0.6, z], ev.color, 2.2, 0.48);
+        this.spawnParticles([ev.laneX, 0.8, z], ev.color, 16, 5.6);
+      }
+      this.spawnFireball(groundMid, ev.color, 2.3, 0.48);
+      this.triggerFlashLight([ev.laneX, 2.0, midZ], ev.color, 44, 0.55);
     }
   }
 
@@ -2528,6 +2647,7 @@ export class QuantumSceneController {
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMoveBound);
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDownBound);
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUpBound);
+    this.renderer.domElement.removeEventListener('contextmenu', this.handleContextMenuBound);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLostBound);
 
     for (const el of this.calloutEls.values()) el.remove();

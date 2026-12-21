@@ -11,6 +11,7 @@ import {
   UpgradesModal,
 } from './components/Modals';
 import { TitleScreen } from './components/TitleScreen';
+import { WeaponsCodexModal } from './components/WeaponsCodexModal';
 import { quantumAudio } from './game/audio';
 import { QuantumFleetEngine } from './game/engine';
 import { QuantumSceneController } from './game/scene';
@@ -18,13 +19,14 @@ import {
   claimDailyBonus,
   loadProfile,
   loadSettings,
+  resetFullProfile,
   resetUpgrades,
   saveSettings,
   upgradeStat,
 } from './game/storage';
-import { GameMode, GameSettings, HudSnapshot, PlayerProfile, UpgradeLevels } from './game/types';
+import { GameMode, GameSettings, HudSnapshot, PlayerProfile, SectorId, UpgradeLevels } from './game/types';
 
-type ActiveModal = null | 'upgrades' | 'stats' | 'howto' | 'settings';
+type ActiveModal = null | 'upgrades' | 'stats' | 'howto' | 'settings' | 'weapons';
 
 export default function App() {
   const [profile, setProfile] = useState<PlayerProfile>(() => loadProfile());
@@ -67,6 +69,7 @@ export default function App() {
     if (!host || !engine) return;
 
     const controller = new QuantumSceneController(host, engine, settings, calloutLayerRef.current);
+    controller.setDockOpen(dockOpen);
     sceneRef.current = controller;
 
     return () => {
@@ -75,6 +78,10 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    sceneRef.current?.setDockOpen(dockOpen);
+  }, [dockOpen]);
 
   const handleToggleMute = useCallback(() => {
     quantumAudio.unlock();
@@ -123,9 +130,18 @@ export default function App() {
       if (e.code === 'Escape' || key === 'p') {
         if (activeModal) {
           setActiveModal(null);
+        } else if (e.code === 'Escape' && engine.screen === 'playing' && engine.cancelActiveModes()) {
+          return;
         } else if (engine.screen === 'playing' || engine.screen === 'paused') {
           engine.togglePause();
         }
+        return;
+      }
+
+      if (key === 'b' && (engine.screen === 'playing' || engine.screen === 'paused' || activeModal === 'weapons')) {
+        e.preventDefault();
+        quantumAudio.playUiClick();
+        setActiveModal((prev) => (prev === 'weapons' ? null : 'weapons'));
         return;
       }
 
@@ -186,8 +202,18 @@ export default function App() {
         case 'Digit6':
           engine.setOrdnanceMode('barrier');
           break;
+        case 'Digit7':
+          engine.setOrdnanceMode('vortex');
+          break;
+        case 'Digit8':
+          engine.setOrdnanceMode('ion_lance');
+          break;
         case 'KeyQ':
           engine.cycleCameraPreset();
+          break;
+        case 'KeyV':
+          e.preventDefault();
+          sceneRef.current?.resetCameraView();
           break;
         case 'KeyU':
           engine.upgradeSelectedShip();
@@ -201,6 +227,14 @@ export default function App() {
         case 'KeyX':
           e.preventDefault();
           engine.activateSovereignNova();
+          break;
+        case 'Tab':
+          e.preventDefault();
+          engine.cycleTimeScale();
+          break;
+        case 'KeyG':
+          e.preventDefault();
+          engine.cycleSelectedShipTarget();
           break;
       }
     };
@@ -237,6 +271,13 @@ export default function App() {
 
   const engine = engineRef.current!;
 
+  const handleStartTutorial = () => {
+    setActiveModal(null);
+    setDockOpen(true);
+    quantumAudio.unlock();
+    engine.startTutorial();
+  };
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#040711]">
       <div ref={canvasHostRef} className="fixed inset-0 z-0 h-full w-full" />
@@ -256,6 +297,7 @@ export default function App() {
             quantumAudio.unlock();
             engine.openBriefing(selectedMode);
           }}
+          onStartTutorial={handleStartTutorial}
           onClaimDaily={handleClaimDaily}
           onOpenModal={(m) => {
             quantumAudio.unlock();
@@ -282,6 +324,11 @@ export default function App() {
             quantumAudio.playUiClick();
             setActiveModal('upgrades');
           }}
+          onOpenWeapons={() => {
+            quantumAudio.unlock();
+            quantumAudio.playUiClick();
+            setActiveModal('weapons');
+          }}
           onBack={() => engine.returnToTitle()}
         />
       )}
@@ -293,8 +340,13 @@ export default function App() {
           muted={settings.muted}
           dockOpen={dockOpen}
           onToggleDock={() => setDockOpen((v) => !v)}
+          onResetView={() => sceneRef.current?.resetCameraView()}
           onToggleMute={handleToggleMute}
           onToggleAutoEngage={handleToggleAutoEngage}
+          onOpenWeapons={() => {
+            quantumAudio.playUiClick();
+            setActiveModal('weapons');
+          }}
           onOpenHelp={() => {
             quantumAudio.playUiClick();
             setActiveModal('howto');
@@ -309,7 +361,13 @@ export default function App() {
       {hud.screen === 'paused' && !activeModal && (
         <PauseModal
           onResume={() => engine.togglePause()}
-          onRestart={() => engine.startNewMatch(hud.mode, hud.sectorId, hud.skillTier, hud.doctrineId)}
+          onRestart={() =>
+            hud.tutorial?.active
+              ? engine.startTutorial()
+              : engine.startNewMatch(hud.mode, hud.sectorId, hud.skillTier, hud.doctrineId)
+          }
+          onWeapons={() => setActiveModal('weapons')}
+          onStartTutorial={handleStartTutorial}
           onSettings={() => setActiveModal('settings')}
           onMainMenu={() => engine.returnToTitle()}
         />
@@ -318,6 +376,11 @@ export default function App() {
       {hud.screen === 'gameover' && !activeModal && (
         <GameOverModal
           hud={hud}
+          onNextSector={(nextSectorId: SectorId) => {
+            quantumAudio.unlock();
+            engine.openBriefing('standard');
+            engine.updateBriefingSelection({ sectorId: nextSectorId });
+          }}
           onBriefing={() => engine.openBriefing(hud.mode)}
           onPlayAgain={() => engine.startNewMatch(hud.mode, hud.sectorId, hud.skillTier, hud.doctrineId)}
           onUpgrades={() => setActiveModal('upgrades')}
@@ -334,11 +397,23 @@ export default function App() {
         />
       )}
       {activeModal === 'stats' && <StatsModal profile={profile} onClose={() => setActiveModal(null)} />}
-      {activeModal === 'howto' && <HowToPlayModal onClose={() => setActiveModal(null)} />}
+      {activeModal === 'howto' && (
+        <HowToPlayModal onClose={() => setActiveModal(null)} onStartTutorial={handleStartTutorial} />
+      )}
+      {activeModal === 'weapons' && <WeaponsCodexModal onClose={() => setActiveModal(null)} />}
       {activeModal === 'settings' && (
         <SettingsModal
           settings={settings}
+          profile={profile}
           onUpdate={(next) => setSettings(next)}
+          onImportProfile={(imported) => {
+            quantumAudio.playBeaconCollect();
+            setProfile(imported);
+          }}
+          onResetProfile={() => {
+            quantumAudio.playUiClick();
+            setProfile(resetFullProfile());
+          }}
           onClose={() => setActiveModal(null)}
         />
       )}

@@ -1,9 +1,51 @@
-import { GameSettings, MatchRecord, PlayerProfile, SectorId, UpgradeLevels } from './types';
+import {
+  COMMANDER_MEDALS,
+  DailyChallengeInfo,
+  GameSettings,
+  MatchRecord,
+  MedalDef,
+  PlayerProfile,
+  SECTORS,
+  SKILL_TIERS,
+  SectorId,
+  UpgradeLevels,
+} from './types';
 
 const PROFILE_KEY = 'quantum_fleet_profile_v1';
 const SETTINGS_KEY = 'quantum_fleet_settings_v1';
 
 export const MAX_UPGRADE_LEVEL = 5;
+
+const DAILY_CODENAMES = [
+  'OPERATION STARFALL',
+  'OPERATION VORTEX',
+  'OPERATION AEGIS',
+  'OPERATION SUPERNOVA',
+  'OPERATION ECLIPSE',
+  'OPERATION HYPERION',
+  'OPERATION VALKYRIE',
+];
+
+export function getTodayDateKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function getDailyChallengeInfo(dateKey = getTodayDateKey()): DailyChallengeInfo {
+  let hash = 0;
+  for (let i = 0; i < dateKey.length; i++) {
+    hash = (hash * 31 + dateKey.charCodeAt(i)) >>> 0;
+  }
+  const sector = SECTORS[hash % SECTORS.length];
+  // Daily ops run on Veteran or Admiral tier for balanced competitive thrill
+  const tier = SKILL_TIERS[1 + (Math.floor(hash / 7) % 2)];
+  const codeName = DAILY_CODENAMES[Math.floor(hash / 13) % DAILY_CODENAMES.length];
+  return {
+    dateKey,
+    sectorId: sector.id,
+    skillTier: tier.id,
+    codeName,
+  };
+}
 
 export interface MetaUpgradeMeta {
   key: keyof UpgradeLevels;
@@ -112,6 +154,22 @@ export const META_UPGRADE_LIST: MetaUpgradeMeta[] = [
     masteryBonus: 'Lv5 Mastery: Carrier Link also grants +10% Weapon Damage',
     accent: '#c084fc',
   },
+  {
+    key: 'ordnance',
+    name: 'Orbital Payload Bay',
+    description: 'Amplifies damage and potency of Rift Barrage, Vortex, Ion Lance & Sovereign Nova.',
+    perLevel: '+12% Ordnance & Nova DMG',
+    masteryBonus: 'Lv5 Mastery: Barrage, Vortex & Ion Lance refund +15% AE on hits/kills',
+    accent: '#f43f5e',
+  },
+  {
+    key: 'evolution',
+    name: 'Veteran Mk Retrofit',
+    description: 'Slashes Mk II / Mk III mid-match upgrade cost and supercharges veteran weapon damage.',
+    perLevel: '-8% Mk Cost / +8% Mk DMG',
+    masteryBonus: 'Lv5 Mastery: Mk III Flagships passively regenerate +0.35 HP/sec',
+    accent: '#2dd4bf',
+  },
 ];
 
 export function defaultProfile(): PlayerProfile {
@@ -130,10 +188,16 @@ export function defaultProfile(): PlayerProfile {
       crit: 0,
       stasis: 0,
       tactics: 0,
+      ordnance: 0,
+      evolution: 0,
     },
     clearedSectors: [],
+    unlockedMedals: [],
     highScore: 0,
     endlessHighScore: 0,
+    dailyBestScore: 0,
+    dailyBestDate: '',
+    dailyCompletedDate: '',
     bestCombo: 0,
     bestCycle: 1,
     totalMatches: 0,
@@ -156,6 +220,7 @@ export function defaultSettings(): GameSettings {
     screenShake: true,
     cinematicTitle: true,
     autoEngage: true,
+    tacticalTips: true,
   };
 }
 
@@ -185,6 +250,7 @@ export function loadProfile(): PlayerProfile {
       ...parsed,
       upgrades: { ...base.upgrades, ...(parsed.upgrades || {}) },
       clearedSectors: Array.isArray(parsed.clearedSectors) ? (parsed.clearedSectors as SectorId[]) : [],
+      unlockedMedals: Array.isArray(parsed.unlockedMedals) ? (parsed.unlockedMedals as string[]) : [],
       matchHistory: Array.isArray(parsed.matchHistory) ? parsed.matchHistory.slice(0, 14) : [],
     };
   } catch {
@@ -259,30 +325,68 @@ export function applyXpGain(
   };
 }
 
+export function awardMedalToProfile(
+  profile: PlayerProfile,
+  medalId: string
+): { profile: PlayerProfile; medal: MedalDef | null } {
+  if (profile.unlockedMedals.includes(medalId)) {
+    return { profile, medal: null };
+  }
+  const medal = COMMANDER_MEDALS.find((m) => m.id === medalId);
+  if (!medal) return { profile, medal: null };
+  const updated: PlayerProfile = {
+    ...profile,
+    unlockedMedals: [...profile.unlockedMedals, medalId],
+    upgradePoints: profile.upgradePoints + medal.rewardPt,
+  };
+  saveProfile(updated);
+  return { profile: updated, medal };
+}
+
 export function recordMatch(
   profile: PlayerProfile,
   record: MatchRecord,
   xpEarned: number,
-  allObjectivesCompleted: boolean
+  allObjectivesCompleted: boolean,
+  extraMedalIds: string[] = []
 ): {
   profile: PlayerProfile;
   rankedUp: boolean;
   isNewHighScore: boolean;
   bonusPtsEarned: number;
   bonusPtReasons: string[];
+  newMedals: MedalDef[];
 } {
-  const prevBest = record.mode === 'endless' ? profile.endlessHighScore : profile.highScore;
+  const today = getTodayDateKey();
+  const prevBest =
+    record.mode === 'endless'
+      ? profile.endlessHighScore
+      : record.mode === 'daily'
+        ? profile.dailyBestDate === today
+          ? profile.dailyBestScore
+          : 0
+        : profile.highScore;
   const isNewHighScore = record.score > prevBest;
 
   let bonusPtsEarned = 0;
   const bonusPtReasons: string[] = [];
   const clearedSet = new Set<SectorId>(profile.clearedSectors);
+  const medalSet = new Set<string>(profile.unlockedMedals);
+  const newMedals: MedalDef[] = [];
 
   // First-time Sector Clear Bounty
-  if (record.victory && record.mode === 'standard' && !clearedSet.has(record.sectorId)) {
+  if (record.victory && (record.mode === 'standard' || record.mode === 'daily') && !clearedSet.has(record.sectorId)) {
     clearedSet.add(record.sectorId);
     bonusPtsEarned += 1;
     bonusPtReasons.push('First Sector Clear (+1 PT)');
+  }
+
+  // First Daily Tactical Challenge Victory Bounty (+2 PT!)
+  let dailyCompletedDate = profile.dailyCompletedDate;
+  if (record.victory && record.mode === 'daily' && dailyCompletedDate !== today) {
+    dailyCompletedDate = today;
+    bonusPtsEarned += 2;
+    bonusPtReasons.push('Daily Tactical Op Clear (+2 PT)');
   }
 
   // All 3 Tactical Bonus Objectives Sweep Bounty
@@ -297,13 +401,49 @@ export function recordMatch(
     bonusPtReasons.push('High-Tier S+ Mastery (+1 PT)');
   }
 
+  // Evaluate post-match Medals
+  const candidateMedals = [...extraMedalIds];
+  if (record.victory && (record.skillTier === 'admiral' || record.skillTier === 'apex')) {
+    candidateMedals.push('medal_apex_victor');
+  }
+  if (record.mode === 'endless' && record.cycle >= 5) {
+    candidateMedals.push('medal_endless_titan');
+  }
+  if (clearedSet.size >= SECTORS.length) {
+    candidateMedals.push('medal_sector_master');
+  }
+
+  for (const mid of candidateMedals) {
+    if (!medalSet.has(mid)) {
+      const def = COMMANDER_MEDALS.find((m) => m.id === mid);
+      if (def) {
+        medalSet.add(mid);
+        newMedals.push(def);
+        bonusPtsEarned += def.rewardPt;
+        bonusPtReasons.push(`Medal: ${def.name} (+${def.rewardPt} PT)`);
+      }
+    }
+  }
+
+  const dailyBestScore =
+    record.mode === 'daily'
+      ? profile.dailyBestDate === today
+        ? Math.max(profile.dailyBestScore, record.score)
+        : record.score
+      : profile.dailyBestScore;
+  const dailyBestDate = record.mode === 'daily' ? today : profile.dailyBestDate;
+
   const baseUpdated: PlayerProfile = {
     ...profile,
     upgradePoints: profile.upgradePoints + bonusPtsEarned,
     clearedSectors: Array.from(clearedSet),
+    unlockedMedals: Array.from(medalSet),
     highScore: record.mode === 'standard' ? Math.max(profile.highScore, record.score) : profile.highScore,
     endlessHighScore:
       record.mode === 'endless' ? Math.max(profile.endlessHighScore, record.score) : profile.endlessHighScore,
+    dailyBestScore,
+    dailyBestDate,
+    dailyCompletedDate,
     bestCombo: Math.max(profile.bestCombo, record.maxCombo),
     bestCycle: Math.max(profile.bestCycle, record.cycle),
     totalMatches: profile.totalMatches + 1,
@@ -319,7 +459,7 @@ export function recordMatch(
     bonusPtReasons.unshift(`Rank Up ×${rankUps} (+${rankUps} PT)`);
   }
   saveProfile(finalProfile);
-  return { profile: finalProfile, rankedUp, isNewHighScore, bonusPtsEarned, bonusPtReasons };
+  return { profile: finalProfile, rankedUp, isNewHighScore, bonusPtsEarned, bonusPtReasons, newMedals };
 }
 
 export function upgradeStat(profile: PlayerProfile, key: keyof UpgradeLevels): PlayerProfile {
@@ -356,8 +496,88 @@ export function resetUpgrades(profile: PlayerProfile): PlayerProfile {
       crit: 0,
       stasis: 0,
       tactics: 0,
+      ordnance: 0,
+      evolution: 0,
     },
   };
   saveProfile(updated);
   return updated;
+}
+
+export function exportProfileJson(profile: PlayerProfile): string {
+  return JSON.stringify(
+    {
+      game: "Quantum's Elite Fleet",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      profile,
+    },
+    null,
+    2
+  );
+}
+
+export function importProfileJson(
+  raw: string
+): { ok: true; profile: PlayerProfile } | { ok: false; error: string } {
+  try {
+    const parsed = JSON.parse(raw) as { profile?: Partial<PlayerProfile> } & Partial<PlayerProfile>;
+    const candidate = (parsed && typeof parsed === 'object' && parsed.profile && typeof parsed.profile === 'object'
+      ? parsed.profile
+      : parsed) as Partial<PlayerProfile>;
+
+    if (!candidate || typeof candidate !== 'object' || typeof candidate.rank !== 'number') {
+      return { ok: false, error: 'Invalid save file format.' };
+    }
+
+    const base = defaultProfile();
+    const validSectorIds = new Set<SectorId>(SECTORS.map((s) => s.id));
+    const validMedalIds = new Set<string>(COMMANDER_MEDALS.map((m) => m.id));
+    const rawUpgrades = (candidate.upgrades || {}) as Partial<UpgradeLevels>;
+    const cleanUpgrades: UpgradeLevels = { ...base.upgrades };
+    (Object.keys(cleanUpgrades) as Array<keyof UpgradeLevels>).forEach((k) => {
+      const val = Number(rawUpgrades[k] ?? 0);
+      cleanUpgrades[k] = Number.isFinite(val) ? Math.max(0, Math.min(MAX_UPGRADE_LEVEL, Math.floor(val))) : 0;
+    });
+
+    const sanitized: PlayerProfile = {
+      ...base,
+      xp: Math.max(0, Math.floor(Number(candidate.xp) || 0)),
+      rank: Math.max(1, Math.min(99, Math.floor(Number(candidate.rank) || 1))),
+      upgradePoints: Math.max(0, Math.min(999, Math.floor(Number(candidate.upgradePoints) || 0))),
+      upgrades: cleanUpgrades,
+      clearedSectors: Array.isArray(candidate.clearedSectors)
+        ? Array.from(new Set(candidate.clearedSectors.filter((id): id is SectorId => validSectorIds.has(id as SectorId))))
+        : [],
+      unlockedMedals: Array.isArray(candidate.unlockedMedals)
+        ? Array.from(new Set(candidate.unlockedMedals.filter((id): id is string => validMedalIds.has(id))))
+        : [],
+      highScore: Math.max(0, Math.floor(Number(candidate.highScore) || 0)),
+      endlessHighScore: Math.max(0, Math.floor(Number(candidate.endlessHighScore) || 0)),
+      dailyBestScore: Math.max(0, Math.floor(Number(candidate.dailyBestScore) || 0)),
+      dailyBestDate: typeof candidate.dailyBestDate === 'string' ? candidate.dailyBestDate.slice(0, 16) : '',
+      dailyCompletedDate: typeof candidate.dailyCompletedDate === 'string' ? candidate.dailyCompletedDate.slice(0, 16) : '',
+      bestCombo: Math.max(0, Math.floor(Number(candidate.bestCombo) || 0)),
+      bestCycle: Math.max(1, Math.floor(Number(candidate.bestCycle) || 1)),
+      totalMatches: Math.max(0, Math.floor(Number(candidate.totalMatches) || 0)),
+      wins: Math.max(0, Math.floor(Number(candidate.wins) || 0)),
+      totalKills: Math.max(0, Math.floor(Number(candidate.totalKills) || 0)),
+      totalAsteroids: Math.max(0, Math.floor(Number(candidate.totalAsteroids) || 0)),
+      totalLinesCleared: Math.max(0, Math.floor(Number(candidate.totalLinesCleared) || 0)),
+      lastDailyBonus: typeof candidate.lastDailyBonus === 'string' ? candidate.lastDailyBonus.slice(0, 16) : '',
+      tutorialSeen: Boolean(candidate.tutorialSeen),
+      matchHistory: Array.isArray(candidate.matchHistory) ? candidate.matchHistory.slice(0, 14) : [],
+    };
+
+    saveProfile(sanitized);
+    return { ok: true, profile: sanitized };
+  } catch {
+    return { ok: false, error: 'Could not read JSON backup file.' };
+  }
+}
+
+export function resetFullProfile(): PlayerProfile {
+  const fresh = defaultProfile();
+  saveProfile(fresh);
+  return fresh;
 }
