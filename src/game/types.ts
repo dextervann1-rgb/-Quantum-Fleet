@@ -401,6 +401,7 @@ export interface GameSettings {
   screenShake: boolean;
   cinematicTitle: boolean;
   autoEngage: boolean;
+  autoBuild: boolean;
   tacticalTips: boolean;
 }
 
@@ -453,11 +454,21 @@ export interface TutorialStepDef {
 
 export interface TutorialState {
   active: boolean;
+  quickIntro?: boolean;
   stepIndex: number;
   totalSteps: number;
   completed: boolean;
   step: TutorialStepDef;
   subProgress?: string;
+}
+
+export interface QuickComboTelemetry {
+  huntLabel: string;
+  huntReady: boolean;
+  huntCost: number;
+  controlLabel: string;
+  controlReady: boolean;
+  controlCost: number;
 }
 
 export interface HudSnapshot {
@@ -514,8 +525,11 @@ export interface HudSnapshot {
   coreDamagePulse: number;
   novaFlashPulse: number;
   autoEngage: boolean;
+  autoBuild: boolean;
   cameraPreset: CameraPreset;
   novaCharge: number;
+  liveRating: number;
+  quickCombo: QuickComboTelemetry;
   hoveredTileInfo: {
     coord: string;
     summary: string;
@@ -1277,4 +1291,35 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     accent: '#fbbf24',
   },
 ];
+
+export const QUICK_INTRO_STEPS: TutorialStepDef[] = [
+  {
+    id: 'slam',
+    title: '1. Drop a Block',
+    controls: 'Tap Smart Drop or Bottom Blue Grid',
+    action: 'Tap "Smart Drop" below (or tap the glowing blue block) to drop terrain onto your Bottom Blue Grid.',
+    actualEffect: 'Drops earn Energy (⚡), stun enemies underneath, and raise high ground (+15% ship damage per level).',
+    suggestedTab: 'sculpt',
+    accent: '#22d3ee',
+  },
+  {
+    id: 'deploy',
+    title: '2. Deploy an Auto-Firing Ship',
+    controls: 'Tap Auto-Ship or Ships Tab → Bottom Grid',
+    action: 'Tap "Ships" below (or pick a ship & tap an open blue tile) to deploy your first combat warship.',
+    actualEffect: 'Your warships swivel turrets and fire automatically at incoming waves while protecting your Carrier.',
+    suggestedTab: 'fleet',
+    accent: '#34d399',
+  },
+  {
+    id: 'sonar_strike',
+    title: '3. Hunt the Top Red Grid',
+    controls: 'Tap 1-Tap Hunt or Scan/Strike Top Grid',
+    action: 'Tap "Scan Top" then "Strike!" (or tap any Top Red tile) to uncover and blast a hidden enemy warship!',
+    actualEffect: 'Destroying all hidden enemy warship parts on the Top Red Grid wins the sector. After this step, battle stays live!',
+    suggestedTab: 'ordnance',
+    accent: '#f43f5e',
+  },
+];
+
 

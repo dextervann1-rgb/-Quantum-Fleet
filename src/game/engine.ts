@@ -22,12 +22,15 @@ import {
   HudSnapshot,
   LEVEL_HEIGHT,
   MAX_LEVEL,
+  MatchRecord,
   ORDNANCE_SPECS,
   ObjectiveItem,
   OrdnanceType,
   PLAYER_BOARD_Z,
   PlayerProfile,
   PlayerTile,
+  QUICK_INTRO_STEPS,
+  QuickComboTelemetry,
   RiftEventInfo,
   SHIP_SPECS,
   ScoreBreakdown,
@@ -181,11 +184,13 @@ export class QuantumFleetEngine {
   };
 
   public tutorialActive = false;
+  public tutorialQuickIntro = false;
   public tutorialStepIndex = 0;
   public tutorialCompleted = false;
   private tutorialMoved = false;
   private tutorialRotated = false;
   private tutorialSonared = false;
+  private autoBuildTimer = 3.2;
 
   public gameOverData: {
     victory: boolean;
@@ -197,6 +202,7 @@ export class QuantumFleetEngine {
   private settings: GameSettings;
   private onProfileUpdated: (p: PlayerProfile) => void;
   private onHudDirty: () => void;
+  private onMatchCompleted?: (record: MatchRecord, updatedProfile: PlayerProfile) => void;
 
   private uidCounter = 1;
   private calloutId = 1;
@@ -218,12 +224,14 @@ export class QuantumFleetEngine {
     profile: PlayerProfile,
     settings: GameSettings,
     onProfileUpdated: (p: PlayerProfile) => void,
-    onHudDirty: () => void
+    onHudDirty: () => void,
+    onMatchCompleted?: (record: MatchRecord, updatedProfile: PlayerProfile) => void
   ) {
     this.profile = profile;
     this.settings = settings;
     this.onProfileUpdated = onProfileUpdated;
     this.onHudDirty = onHudDirty;
+    this.onMatchCompleted = onMatchCompleted;
     this.activePiece = { key: 'T', cells: TETROMINO_SHAPES.T, x: 3, z: 3, rotation: 0 };
     this.initDemoArena();
   }
@@ -286,7 +294,7 @@ export class QuantumFleetEngine {
     } else {
       this.showAlert('STANDARD TEMPO 1.0× RESTORED', 'cyan', 1.3);
     }
-    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 6) {
+    if (this.getCurrentTutorialStepId() === 'tempo_stance') {
       this.advanceTutorialStep();
       return;
     }
@@ -330,7 +338,7 @@ export class QuantumFleetEngine {
           ? 'FORTIFY STANCE — +35% ARMOR & +40% AE REGEN'
           : 'BALANCED STANCE — NOMINAL FLEET PARAMETERS';
     this.showAlert(label, next === 'assault' ? 'rose' : next === 'fortify' ? 'emerald' : 'cyan', 2.2);
-    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 6) {
+    if (this.getCurrentTutorialStepId() === 'tempo_stance') {
       this.advanceTutorialStep();
       return;
     }
@@ -768,9 +776,36 @@ export class QuantumFleetEngine {
     this.emitHud();
   }
 
+  private getActiveTutorialSteps() {
+    return this.tutorialQuickIntro ? QUICK_INTRO_STEPS : TUTORIAL_STEPS;
+  }
+
+  private getCurrentTutorialStepId(): string | null {
+    if (!this.tutorialActive || this.tutorialCompleted) return null;
+    const steps = this.getActiveTutorialSteps();
+    return steps[this.tutorialStepIndex]?.id ?? null;
+  }
+
+  public startQuickIntro(): void {
+    this.startNewMatch('standard', 'cobalt_nebula', 'cadet', 'recon');
+    this.tutorialActive = true;
+    this.tutorialQuickIntro = true;
+    this.tutorialStepIndex = 0;
+    this.tutorialCompleted = false;
+    this.tutorialMoved = true;
+    this.tutorialRotated = true;
+    this.tutorialSonared = false;
+    this.ae = Math.max(this.ae, 130);
+    this.aiTacticLabel = 'Live Intro';
+    this.prepareTutorialStep(0);
+    this.showAlert('3-STEP LIVE INTRO — TRY EACH MOVE, THEN KEEP FIGHTING!', 'cyan', 3.2);
+    this.emitHud();
+  }
+
   public startTutorial(): void {
     this.startNewMatch('standard', 'cobalt_nebula', 'cadet', 'vanguard');
     this.tutorialActive = true;
+    this.tutorialQuickIntro = false;
     this.tutorialStepIndex = 0;
     this.tutorialCompleted = false;
     this.tutorialMoved = false;
@@ -789,7 +824,8 @@ export class QuantumFleetEngine {
 
   public advanceTutorialStep(): void {
     if (!this.tutorialActive || this.tutorialCompleted) return;
-    if (this.tutorialStepIndex + 1 >= TUTORIAL_STEPS.length) {
+    const steps = this.getActiveTutorialSteps();
+    if (this.tutorialStepIndex + 1 >= steps.length) {
       this.completeTutorial();
       return;
     }
@@ -800,9 +836,17 @@ export class QuantumFleetEngine {
   }
 
   public exitTutorial(launchCampaign = false): void {
+    const wasQuickIntro = this.tutorialQuickIntro;
     this.tutorialActive = false;
+    this.tutorialQuickIntro = false;
     this.tutorialCompleted = false;
     this.timeScale = 1;
+    if (wasQuickIntro && !launchCampaign) {
+      // Seamlessly continue live Sector 01 battle!
+      this.showAlert('LIVE BATTLE ENGAGED — DESTROY ALL HIDDEN ENEMY SHIPS!', 'emerald', 3.2);
+      this.emitHud();
+      return;
+    }
     if (launchCampaign) {
       this.openBriefing('standard');
     } else {
@@ -812,17 +856,37 @@ export class QuantumFleetEngine {
 
   private completeTutorial(): void {
     if (this.tutorialCompleted) return;
-    this.tutorialCompleted = true;
+    const wasQuickIntro = this.tutorialQuickIntro;
     this.timeScale = 1;
-    quantumAudio.playVictory();
+    quantumAudio.playBeaconCollect();
     const firstClear = !this.profile.tutorialSeen;
     if (firstClear) {
-      const { profile: xpProfile } = applyXpGain(this.profile, 100);
+      const { profile: xpProfile } = applyXpGain(this.profile, wasQuickIntro ? 75 : 100);
       const updated: PlayerProfile = { ...xpProfile, tutorialSeen: true };
       saveProfile(updated);
       this.profile = updated;
       this.onProfileUpdated(updated);
     }
+
+    if (wasQuickIntro) {
+      // Seamlessly transition straight into the live Sector 01 fight!
+      this.tutorialActive = false;
+      this.tutorialQuickIntro = false;
+      this.tutorialCompleted = false;
+      this.aiTacticLabel = 'Recon Probe';
+      this.showAlert(
+        firstClear
+          ? 'INTRO COMPLETE (+75 XP)! LIVE BATTLE ON — DESTROY ALL HIDDEN WARSHIPS!'
+          : 'INTRO COMPLETE — LIVE SECTOR 01 BATTLE ENGAGED!',
+        'emerald',
+        4.2
+      );
+      this.emitHud();
+      return;
+    }
+
+    this.tutorialCompleted = true;
+    quantumAudio.playVictory();
     this.showAlert(
       firstClear
         ? 'FLIGHT SCHOOL COMPLETE! +100 ADMIRAL XP AWARDED — READY FOR CAMPAIGN!'
@@ -834,9 +898,10 @@ export class QuantumFleetEngine {
   }
 
   private prepareTutorialStep(idx: number): void {
-    const step = TUTORIAL_STEPS[idx];
+    const steps = this.getActiveTutorialSteps();
+    const step = steps[idx];
     if (!step) return;
-    this.ae = Math.max(this.ae, 185);
+    this.ae = Math.max(this.ae, this.tutorialQuickIntro ? 130 : 185);
     (Object.keys(this.ordnanceCooldowns) as OrdnanceType[]).forEach((k) => {
       this.ordnanceCooldowns[k] = 0;
     });
@@ -919,22 +984,24 @@ export class QuantumFleetEngine {
 
   private getTutorialSnapshot(): TutorialState | null {
     if (!this.tutorialActive) return null;
-    const clampedIdx = Math.min(this.tutorialStepIndex, TUTORIAL_STEPS.length - 1);
-    const step = TUTORIAL_STEPS[clampedIdx];
+    const steps = this.getActiveTutorialSteps();
+    const clampedIdx = Math.min(this.tutorialStepIndex, steps.length - 1);
+    const step = steps[clampedIdx];
     let subProgress: string | undefined;
     if (!this.tutorialCompleted) {
       if (step.id === 'move_rotate') {
         subProgress = `${this.tutorialMoved ? 'Move ✓' : 'Move [WASD / Click]'} · ${this.tutorialRotated ? 'Rotate ✓' : 'Rotate [R]'}`;
       } else if (step.id === 'sonar_strike') {
         subProgress = this.tutorialSonared
-          ? 'Sonar Scan ✓ · Now Strike Glowing Cyan Contact [2]!'
-          : '1. Arm Sonar [1] & Click Upper Grid · 2. Strike Contact [2]';
+          ? 'Sonar Scan ✓ · Now tap Strike! (or tap the glowing blue top tile)'
+          : 'Tap "Scan Top" below, then tap "Strike!"';
       }
     }
     return {
       active: true,
+      quickIntro: this.tutorialQuickIntro,
       stepIndex: clampedIdx,
-      totalSteps: TUTORIAL_STEPS.length,
+      totalSteps: steps.length,
       completed: this.tutorialCompleted,
       step,
       subProgress,
@@ -1187,7 +1254,7 @@ export class QuantumFleetEngine {
       this.activePiece.x = nextX;
       this.activePiece.z = nextZ;
       quantumAudio.playMove();
-      if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 0) {
+      if (this.getCurrentTutorialStepId() === 'move_rotate') {
         this.tutorialMoved = true;
         if (this.tutorialRotated) this.advanceTutorialStep();
         else this.emitHud();
@@ -1200,7 +1267,7 @@ export class QuantumFleetEngine {
     this.activePiece.x = gx;
     this.activePiece.z = gz;
     this.clampActivePiece();
-    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 0) {
+    if (this.getCurrentTutorialStepId() === 'move_rotate') {
       this.tutorialMoved = true;
       if (this.tutorialRotated) this.advanceTutorialStep();
       else this.emitHud();
@@ -1214,7 +1281,7 @@ export class QuantumFleetEngine {
     this.activePiece.rotation = (this.activePiece.rotation + 1) % 4;
     this.clampActivePiece();
     quantumAudio.playRotate();
-    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 0) {
+    if (this.getCurrentTutorialStepId() === 'move_rotate') {
       this.tutorialRotated = true;
       if (this.tutorialMoved) this.advanceTutorialStep();
       else this.emitHud();
@@ -1306,7 +1373,7 @@ export class QuantumFleetEngine {
 
     this.checkLineClears();
     this.spawnNextPiece();
-    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 1) {
+    if (this.getCurrentTutorialStepId() === 'slam') {
       this.advanceTutorialStep();
       return;
     }
@@ -1579,7 +1646,7 @@ export class QuantumFleetEngine {
     if (ship.tier >= 3) {
       this.tryAwardLiveMedal('medal_mk3_flagship');
     }
-    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 3) {
+    if (this.getCurrentTutorialStepId() === 'command_ship') {
       this.advanceTutorialStep();
       return;
     }
@@ -1678,7 +1745,7 @@ export class QuantumFleetEngine {
     const alreadyCovered = this.activePiece.cells.some(
       ([dx, dz]) => this.activePiece.x + dx === gx && this.activePiece.z + dz === gz
     );
-    const waitingForRotate = this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 0;
+    const waitingForRotate = this.getCurrentTutorialStepId() === 'move_rotate';
     if (alreadyCovered && !waitingForRotate) {
       this.slamActivePiece();
       return;
@@ -1741,6 +1808,401 @@ export class QuantumFleetEngine {
     this.upgradeSelectedShip();
   }
 
+  /**
+   * Top-tier Tactical Tetromino Solver: evaluates all 4 rotations across the 8x8 Allied Grid
+   * to maximize Tectonic Line Clears, Perfect Asteroid/Mine Counter-Slams, Raider Stuns,
+   * Pickup Collection, and Ship High-Ground elevation bonuses.
+   */
+  private findOptimalTetrominoPlacement(): { cells: Array<[number, number]>; x: number; z: number; rotation: number } {
+    let bestScore = -1e9;
+    let best = {
+      cells: this.activePiece.cells.map(([dx, dz]) => [dx, dz] as [number, number]),
+      x: this.activePiece.x,
+      z: this.activePiece.z,
+      rotation: this.activePiece.rotation,
+    };
+
+    const rowCounts = new Array(GRID_SIZE).fill(0);
+    const colCounts = new Array(GRID_SIZE).fill(0);
+    for (let z = 0; z < GRID_SIZE; z++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        if (this.playerGrid[z][x].level >= 1) {
+          rowCounts[z]++;
+          colCounts[x]++;
+        }
+      }
+    }
+
+    let rotatedCells = this.activePiece.cells.map(([dx, dz]) => [dx, dz] as [number, number]);
+    for (let r = 0; r < 4; r++) {
+      if (r > 0) {
+        rotatedCells = rotatedCells.map(([dx, dz]) => [-dz, dx] as [number, number]);
+      }
+
+      for (let gz = 0; gz < GRID_SIZE; gz++) {
+        for (let gx = 0; gx < GRID_SIZE; gx++) {
+          let valid = true;
+          const coords: Array<{ x: number; z: number }> = [];
+          for (const [dx, dz] of rotatedCells) {
+            const nx = gx + dx;
+            const nz = gz + dz;
+            if (nx < 0 || nx >= GRID_SIZE || nz < 0 || nz >= GRID_SIZE) {
+              valid = false;
+              break;
+            }
+            coords.push({ x: nx, z: nz });
+          }
+          if (!valid) continue;
+
+          let score = 0;
+          const addedRow = new Map<number, number>();
+          const addedCol = new Map<number, number>();
+
+          for (const { x, z } of coords) {
+            const tile = this.playerGrid[z][x];
+            if (tile.level === 0) {
+              score += 18;
+              addedRow.set(z, (addedRow.get(z) || 0) + 1);
+              addedCol.set(x, (addedCol.get(x) || 0) + 1);
+            } else if (tile.level < MAX_LEVEL) {
+              score += 6;
+            } else {
+              score -= 22;
+            }
+
+            if (tile.modifier === 'overcharge') score += 14;
+            if (tile.modifier === 'relay' || tile.modifier === 'thermal') score += 10;
+
+            if (this.ships.some((s) => s.x === x && s.z === z) && tile.level < MAX_LEVEL) {
+              score += 36;
+            }
+
+            for (const obs of this.obstacles) {
+              const d = Math.hypot(obs.x - x, obs.z - z);
+              if (obs.kind === 'asteroid' && obs.telegraph <= 0 && d < 1.15) score += 145;
+              else if (obs.kind === 'warp_mine' && d < 1.0) score += 120;
+              else if ((obs.kind === 'salvage_beacon' || obs.kind === 'shield_pylon') && d < 1.0) score += 62;
+            }
+
+            for (const creep of this.creeps) {
+              if (Math.hypot(creep.x - x, creep.z - z) < 1.05) {
+                score += creep.type === 'boss' ? 130 : 88;
+              }
+            }
+          }
+
+          addedRow.forEach((add, z) => {
+            const next = rowCounts[z] + add;
+            if (next >= GRID_SIZE) score += 210;
+            else if (next >= 6) score += 32;
+          });
+          addedCol.forEach((add, x) => {
+            const next = colCounts[x] + add;
+            if (next >= GRID_SIZE) score += 210;
+            else if (next >= 6) score += 32;
+          });
+
+          if (score > bestScore) {
+            bestScore = score;
+            best = {
+              cells: rotatedCells.map(([dx, dz]) => [dx, dz] as [number, number]),
+              x: gx,
+              z: gz,
+              rotation: (this.activePiece.rotation + r) % 4,
+            };
+          }
+        }
+      }
+    }
+
+    return best;
+  }
+
+  public smartSlamBestPlacement(): boolean {
+    if (this.screen !== 'playing' || this.pendingPerkChoices) return false;
+    const optimal = this.findOptimalTetrominoPlacement();
+    this.activePiece = {
+      ...this.activePiece,
+      cells: optimal.cells,
+      x: optimal.x,
+      z: optimal.z,
+      rotation: optimal.rotation,
+    };
+    this.slamActivePiece();
+    return true;
+  }
+
+  /**
+   * 1-Tap Smart Counter Warship Deployment: chooses the ideal ship class for live threats
+   * and places it on the highest-value open tile (Carrier Link / Relay / Thermal / High Ground).
+   */
+  public quickDeploySmartShip(): boolean {
+    if (this.screen !== 'playing' || this.pendingPerkChoices) return false;
+    const hasBossOrSiege = this.creeps.some((c) => c.type === 'boss' || c.type === 'siege');
+    const hasShielded = this.creeps.some((c) => c.shield > 0 || c.type === 'weaver');
+    const hasSwarm = this.creeps.length >= 3;
+    const hasAsteroids = this.obstacles.some((o) => o.kind === 'asteroid');
+
+    const preference: ShipType[] = hasBossOrSiege
+      ? ['dreadnought', 'corsair', 'frigate', 'arc_weaver', 'cruiser', 'interceptor']
+      : hasShielded
+        ? ['arc_weaver', 'corsair', 'cruiser', 'frigate', 'interceptor']
+        : hasSwarm
+          ? ['cruiser', 'arc_weaver', 'interceptor', 'frigate']
+          : hasAsteroids
+            ? ['frigate', 'dreadnought', 'interceptor']
+            : ['interceptor', 'frigate', 'cruiser', 'arc_weaver'];
+
+    const chosenType = preference.find((t) => this.ae >= this.getShipCost(t));
+    if (!chosenType) {
+      this.showAlert(`NEED ${this.getShipCost('interceptor')} AE TO DEPLOY A WARSHIP`, 'amber', 1.8);
+      return false;
+    }
+
+    const core = this.ships.find((s) => s.type === 'core');
+    const occupied = new Set(this.ships.map((s) => `${s.x},${s.z}`));
+    const weakLane = this.pickSmartLane(true);
+
+    let bestTile: { x: number; z: number; score: number } | null = null;
+    for (let z = 1; z < GRID_SIZE - 1; z++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        if (occupied.has(`${x},${z}`)) continue;
+        const tile = this.playerGrid[z][x];
+        let score = tile.level * 14;
+        if (core && Math.abs(x - core.x) + Math.abs(z - core.z) <= 1) score += 26;
+        if (tile.modifier === 'relay') score += 28;
+        if (tile.modifier === 'thermal') score += 24;
+        if (tile.modifier === 'repair') score += 16;
+        if (x === weakLane) score += 18;
+        if (z >= 2 && z <= 5) score += 10;
+        if (tile.empUntil > this.elapsedTime) score -= 40;
+        if (!bestTile || score > bestTile.score) {
+          bestTile = { x, z, score };
+        }
+      }
+    }
+
+    if (!bestTile) return false;
+    this.tryDeployShip(chosenType, bestTile.x, bestTile.z);
+    return true;
+  }
+
+  private findOptimalSonarTarget(): { x: number; z: number } {
+    // Battleship Probability Density Heatmap over 8x8 Enemy Grid
+    let bestX = 3;
+    let bestZ = 3;
+    let bestScore = -1;
+
+    const unsunkHitCells: Array<{ x: number; z: number }> = [];
+    for (const w of this.enemyWarships) {
+      if (w.sunk) continue;
+      for (const c of w.cells) {
+        if (c.hit) unsunkHitCells.push({ x: c.x, z: c.z });
+      }
+    }
+
+    for (let gz = 1; gz < GRID_SIZE - 1; gz++) {
+      for (let gx = 1; gx < GRID_SIZE - 1; gx++) {
+        let score = 0;
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const cell = this.enemyGrid[gz + dz][gx + dx];
+            if (cell.state === 'unknown') {
+              score += 10;
+              // Strongly prioritize unknown neighbors of already-hit unsunk ships!
+              for (const h of unsunkHitCells) {
+                if (Math.abs(h.x - (gx + dx)) + Math.abs(h.z - (gz + dz)) === 1) {
+                  score += 48;
+                }
+              }
+            }
+          }
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestX = gx;
+          bestZ = gz;
+        }
+      }
+    }
+    return { x: bestX, z: bestZ };
+  }
+
+  private findOptimalStrikeTarget(): { x: number; z: number; guaranteedSonar: boolean } | null {
+    // 1. Always prioritize glowing Sonar contacts first!
+    for (let z = 0; z < GRID_SIZE; z++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        if (this.enemyGrid[z][x].state === 'sonar') {
+          return { x, z, guaranteedSonar: true };
+        }
+      }
+    }
+    // 2. Next, finish off any damaged unsunk warship by striking orthogonal neighbors of hit segments!
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (const w of this.enemyWarships) {
+      if (w.sunk) continue;
+      for (const c of w.cells) {
+        if (!c.hit) continue;
+        for (const [dx, dz] of dirs) {
+          const nx = c.x + dx;
+          const nz = c.z + dz;
+          if (nx >= 0 && nx < GRID_SIZE && nz >= 0 && nz < GRID_SIZE && this.enemyGrid[nz][nx].state === 'unknown') {
+            return { x: nx, z: nz, guaranteedSonar: false };
+          }
+        }
+      }
+    }
+    // 3. Otherwise probe the densest uncharted checkerboard cell
+    for (let z = 1; z < GRID_SIZE - 1; z++) {
+      for (let x = 1; x < GRID_SIZE - 1; x++) {
+        if ((x + z) % 2 === 0 && this.enemyGrid[z][x].state === 'unknown') {
+          return { x, z, guaranteedSonar: false };
+        }
+      }
+    }
+    for (let z = 0; z < GRID_SIZE; z++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        if (this.enemyGrid[z][x].state === 'unknown') {
+          return { x, z, guaranteedSonar: false };
+        }
+      }
+    }
+    return null;
+  }
+
+  private findDensestCreepCluster(): { x: number; z: number; count: number; chilled: boolean } | null {
+    if (this.creeps.length === 0) return null;
+    let best: { x: number; z: number; count: number; chilled: boolean } | null = null;
+    for (const c of this.creeps) {
+      const gx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(c.x)));
+      const gz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(c.z)));
+      let count = 0;
+      let chilled = false;
+      for (const other of this.creeps) {
+        if (Math.hypot(other.x - gx, other.z - gz) <= 1.9) {
+          count += other.type === 'boss' ? 3 : 1;
+          if (other.slowTimer > 0.2) chilled = true;
+        }
+      }
+      if (!best || count > best.count) {
+        best = { x: gx, z: gz, count, chilled };
+      }
+    }
+    return best;
+  }
+
+  public getQuickComboTelemetry(): QuickComboTelemetry {
+    const sonarContact = this.enemyGrid.some((row) => row.some((c) => c.state === 'sonar'));
+    const strikeReady = this.ordnanceCooldowns.strike <= 0 && this.ae >= ORDNANCE_SPECS.strike.cost;
+    const sonarReady = this.ordnanceCooldowns.sonar <= 0 && this.ae >= ORDNANCE_SPECS.sonar.cost;
+
+    let huntLabel = 'Scan Top';
+    let huntReady = sonarReady;
+    let huntCost = ORDNANCE_SPECS.sonar.cost;
+    if (sonarContact) {
+      huntLabel = 'Strike!';
+      huntReady = strikeReady;
+      huntCost = ORDNANCE_SPECS.strike.cost;
+    } else if (!sonarReady && strikeReady) {
+      huntLabel = 'Strike';
+      huntReady = true;
+      huntCost = ORDNANCE_SPECS.strike.cost;
+    }
+
+    const cluster = this.findDensestCreepCluster();
+    const stasisReady = this.ordnanceCooldowns.stasis <= 0 && this.ae >= ORDNANCE_SPECS.stasis.cost;
+    const lanceReady = this.ordnanceCooldowns.ion_lance <= 0 && this.ae >= ORDNANCE_SPECS.ion_lance.cost;
+    const barrageReady = this.ordnanceCooldowns.barrage <= 0 && this.ae >= ORDNANCE_SPECS.barrage.cost;
+    const overdriveReady = this.ordnanceCooldowns.overdrive <= 0 && this.ae >= ORDNANCE_SPECS.overdrive.cost;
+
+    let controlLabel = 'Freeze';
+    let controlReady = Boolean(cluster && stasisReady);
+    let controlCost = ORDNANCE_SPECS.stasis.cost;
+
+    if (cluster?.chilled && (lanceReady || barrageReady)) {
+      controlLabel = 'Shatter!';
+      controlReady = true;
+      controlCost = lanceReady ? ORDNANCE_SPECS.ion_lance.cost : ORDNANCE_SPECS.barrage.cost;
+    } else if (!stasisReady && overdriveReady) {
+      controlLabel = 'Boost All';
+      controlReady = true;
+      controlCost = ORDNANCE_SPECS.overdrive.cost;
+    }
+
+    return { huntLabel, huntReady, huntCost, controlLabel, controlReady, controlCost };
+  }
+
+  /**
+   * 1-Tap Smart Tactical Combos:
+   * - 'hunt': Scan → Strike chain on Top Red Grid using Battleship probability heatmap
+   * - 'control': Freeze → Shatter chain on Bottom Blue Grid targeting densest enemy cluster
+   */
+  public executeQuickCombo(kind: 'hunt' | 'control'): boolean {
+    if (this.screen !== 'playing' || this.pendingPerkChoices) return false;
+
+    if (kind === 'hunt') {
+      const target = this.findOptimalStrikeTarget();
+      if (target?.guaranteedSonar && this.ordnanceCooldowns.strike <= 0 && this.ae >= ORDNANCE_SPECS.strike.cost) {
+        this.fireOrdnance('strike', 'enemy', target.x, target.z);
+        return true;
+      }
+      if (this.ordnanceCooldowns.sonar <= 0 && this.ae >= ORDNANCE_SPECS.sonar.cost) {
+        const scan = this.findOptimalSonarTarget();
+        this.fireOrdnance('sonar', 'enemy', scan.x, scan.z);
+        return true;
+      }
+      if (target && this.ordnanceCooldowns.strike <= 0 && this.ae >= ORDNANCE_SPECS.strike.cost) {
+        this.fireOrdnance('strike', 'enemy', target.x, target.z);
+        return true;
+      }
+      this.showAlert('HUNT RECHARGING — DROP BLOCKS FOR ENERGY (⚡)!', 'amber', 1.6);
+      return false;
+    }
+
+    const cluster = this.findDensestCreepCluster();
+    if (cluster?.chilled) {
+      if (this.ordnanceCooldowns.ion_lance <= 0 && this.ae >= ORDNANCE_SPECS.ion_lance.cost) {
+        this.fireOrdnance('ion_lance', 'player', cluster.x, cluster.z);
+        return true;
+      }
+      if (this.ordnanceCooldowns.barrage <= 0 && this.ae >= ORDNANCE_SPECS.barrage.cost) {
+        this.fireOrdnance('barrage', 'player', cluster.x, cluster.z);
+        return true;
+      }
+    }
+    if (cluster && this.ordnanceCooldowns.stasis <= 0 && this.ae >= ORDNANCE_SPECS.stasis.cost) {
+      this.fireOrdnance('stasis', 'player', cluster.x, cluster.z);
+      return true;
+    }
+    if (this.ordnanceCooldowns.overdrive <= 0 && this.ae >= ORDNANCE_SPECS.overdrive.cost) {
+      this.setOrdnanceMode('overdrive');
+      return true;
+    }
+    this.showAlert('NO ACTIVE ENEMY CLUSTER OR POWER ON COOLDOWN', 'amber', 1.6);
+    return false;
+  }
+
+  private computeLiveRating(): number {
+    const tierScale =
+      this.skillTier === 'apex' ? 1.55 : this.skillTier === 'admiral' ? 1.35 : this.skillTier === 'commander' ? 1.15 : 1.0;
+    const hpRatio = this.coreMaxHp > 0 ? this.coreHp / this.coreMaxHp : 0;
+    const objDone = this.objectives.filter((o) => o.completed).length;
+    const base =
+      1000 +
+      Math.min(3500, Math.round(this.score / 8)) +
+      this.maxCombo * 32 +
+      this.matchStats.perfectCounters * 85 +
+      this.matchStats.blocksCountered * 110 +
+      objDone * 190 +
+      Math.round(hpRatio * 450);
+    return Math.max(1000, Math.min(9999, Math.round(base * tierScale)));
+  }
+
   private tryDeployShip(type: ShipType, gx: number, gz: number): void {
     if (type === 'core') return;
     const cost = this.getShipCost(type);
@@ -1779,7 +2241,7 @@ export class QuantumFleetEngine {
     }
 
     this.tryCollectFieldPickupAt(gx, gz);
-    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 2) {
+    if (this.getCurrentTutorialStepId() === 'deploy') {
       this.advanceTutorialStep();
       return;
     }
@@ -1843,7 +2305,7 @@ export class QuantumFleetEngine {
     this.legalMoves = this.computeLegalMoves(ship);
     quantumAudio.playShipMove();
     this.tryCollectFieldPickupAt(gx, gz);
-    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 3) {
+    if (this.getCurrentTutorialStepId() === 'command_ship') {
       this.advanceTutorialStep();
       return;
     }
@@ -1901,8 +2363,8 @@ export class QuantumFleetEngine {
           }
         }
       }
-      if (contacts === 0 && this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 5) {
-        // Guarantee a live glowing cyan contact during Flight School so the player immediately practices Orbital Strike
+      if (contacts === 0 && this.getCurrentTutorialStepId() === 'sonar_strike') {
+        // Guarantee a live glowing cyan contact during Intro/Flight School so the player immediately practices Orbital Strike
         for (const w of this.enemyWarships) {
           const seg = w.cells.find((c) => !c.hit && this.enemyGrid[c.z][c.x].state === 'unknown');
           if (seg) {
@@ -1924,7 +2386,7 @@ export class QuantumFleetEngine {
       if (contacts > 0) {
         this.awardScore(140 * contacts, 'fleet', wx, wy + 1.2, wz, `SONAR LOCK ×${contacts}`, '#22d3ee', false);
       }
-      if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 5) {
+      if (this.getCurrentTutorialStepId() === 'sonar_strike') {
         this.tutorialSonared = true;
       }
     } else if (type === 'strike') {
@@ -2146,13 +2608,14 @@ export class QuantumFleetEngine {
     }
 
     this.ordnanceMode = null;
-    if (this.tutorialActive && !this.tutorialCompleted) {
-      if (this.tutorialStepIndex === 4 && (type === 'barrier' || type === 'stasis' || type === 'vortex')) {
+    const activeTutId = this.getCurrentTutorialStepId();
+    if (activeTutId) {
+      if (activeTutId === 'defense_combo' && (type === 'barrier' || type === 'stasis' || type === 'vortex')) {
         this.advanceTutorialStep();
         return;
       }
       if (
-        this.tutorialStepIndex === 5 &&
+        activeTutId === 'sonar_strike' &&
         board === 'enemy' &&
         (type === 'strike' || type === 'barrage' || type === 'ion_lance')
       ) {
@@ -2376,7 +2839,7 @@ export class QuantumFleetEngine {
       true
     );
     this.showAlert('SOVEREIGN QUANTUM NOVA UNLEASHED — ARMADA SHATTERED & SHIELDS RESTORED!', 'amber', 3.4);
-    if (this.tutorialActive && !this.tutorialCompleted && this.tutorialStepIndex === 7) {
+    if (this.getCurrentTutorialStepId() === 'nova') {
       this.advanceTutorialStep();
       return;
     }
@@ -2473,6 +2936,13 @@ export class QuantumFleetEngine {
       this.phaseTime -= simDt;
       if (this.phaseTime <= 0) {
         this.transitionPhase();
+      }
+      if (this.settings.autoBuild) {
+        this.autoBuildTimer -= simDt;
+        if (this.autoBuildTimer <= 0) {
+          this.autoBuildTimer = 3.4;
+          this.smartSlamBestPlacement();
+        }
       }
     }
 
@@ -4542,6 +5012,7 @@ export class QuantumFleetEngine {
     );
     this.profile = updatedProfile;
     this.onProfileUpdated(updatedProfile);
+    this.onMatchCompleted?.(record, updatedProfile);
 
     this.gameOverData = {
       victory,
@@ -4650,8 +5121,11 @@ export class QuantumFleetEngine {
       coreDamagePulse: this.coreDamagePulse,
       novaFlashPulse: this.novaFlashPulse,
       autoEngage: this.settings.autoEngage,
+      autoBuild: this.settings.autoBuild,
       cameraPreset: this.cameraPreset,
       novaCharge: Math.floor(this.novaCharge),
+      liveRating: this.computeLiveRating(),
+      quickCombo: this.getQuickComboTelemetry(),
       hoveredTileInfo: this.computeHoveredTileInfo(),
       matchStats: { ...this.matchStats },
       tutorial: this.getTutorialSnapshot(),

@@ -1,0 +1,112 @@
+{
+  "entities": {
+    "UserProfileDoc": {
+      "title": "UserProfileDoc",
+      "description": "Private cross-device cloud save for a Commander's Quantum's Elite Fleet profile (non-PII game progress only).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "callsign": { "type": "string", "description": "Publicly safe Commander callsign (max 28 chars)." },
+        "xp": { "type": "integer" },
+        "rank": { "type": "integer" },
+        "upgradePoints": { "type": "integer" },
+        "upgrades": { "type": "object", "description": "Map of 12 permanent fleet upgrade levels (0..5)." },
+        "clearedSectors": { "type": "array", "items": { "type": "string" } },
+        "unlockedMedals": { "type": "array", "items": { "type": "string" } },
+        "highScore": { "type": "integer" },
+        "endlessHighScore": { "type": "integer" },
+        "dailyBestScore": { "type": "integer" },
+        "dailyBestDate": { "type": "string" },
+        "dailyCompletedDate": { "type": "string" },
+        "bestCombo": { "type": "integer" },
+        "bestCycle": { "type": "integer" },
+        "totalMatches": { "type": "integer" },
+        "wins": { "type": "integer" },
+        "totalKills": { "type": "integer" },
+        "totalAsteroids": { "type": "integer" },
+        "totalLinesCleared": { "type": "integer" },
+        "lastDailyBonus": { "type": "string" },
+        "tutorialSeen": { "type": "boolean" },
+        "matchHistory": { "type": "array", "items": { "type": "object" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "xp",
+        "rank",
+        "upgradePoints",
+        "upgrades",
+        "clearedSectors",
+        "unlockedMedals",
+        "highScore",
+        "endlessHighScore",
+        "dailyBestScore",
+        "bestCombo",
+        "bestCycle",
+        "totalMatches",
+        "wins",
+        "totalKills",
+        "totalAsteroids",
+        "totalLinesCleared",
+        "tutorialSeen",
+        "matchHistory",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public competitive leaderboard record per user per mode (zero PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "callsign": { "type": "string" },
+        "mode": { "type": "string", "enum": ["standard", "endless", "daily"] },
+        "score": { "type": "integer" },
+        "rating": { "type": "integer" },
+        "grade": { "type": "string", "enum": ["S+", "S", "A", "B", "C"] },
+        "rank": { "type": "integer" },
+        "sectorId": { "type": "string" },
+        "skillTier": { "type": "string", "enum": ["cadet", "commander", "admiral", "apex"] },
+        "cycle": { "type": "integer" },
+        "maxCombo": { "type": "integer" },
+        "dateKey": { "type": "string" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "callsign",
+        "mode",
+        "score",
+        "rating",
+        "grade",
+        "rank",
+        "sectorId",
+        "skillTier",
+        "cycle",
+        "maxCombo",
+        "dateKey",
+        "isPublic",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfileDoc" },
+      "description": "Owner-only private Commander cloud save document."
+    },
+    "/leaderboard_standard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public Tactical Campaign global leaderboard entry keyed by userId."
+    },
+    "/leaderboard_endless/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public Endless Surge global leaderboard entry keyed by userId."
+    },
+    "/leaderboard_daily/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public Daily Tactical Op global leaderboard entry keyed by userId."
+    }
+  }
+}

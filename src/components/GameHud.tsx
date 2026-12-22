@@ -56,8 +56,9 @@ interface GameHudProps {
   onToggleDock: () => void;
   onResetView: () => void;
   onToggleMute: () => void;
-  onToggleFullscreen: () => void;
+  onToggleFullscreen?: () => void;
   onToggleAutoEngage: () => void;
+  onToggleAutoBuild: () => void;
   onOpenWeapons: () => void;
   onOpenHelp: () => void;
 }
@@ -125,6 +126,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleMute,
   onToggleFullscreen,
   onToggleAutoEngage,
+  onToggleAutoBuild,
   onOpenWeapons,
   onOpenHelp,
 }) => {
@@ -312,7 +314,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       {sectorCfg.code} · {sectorCfg.name}
                     </div>
                     <div className="font-mono-num text-[11px] text-slate-400">
-                      Score {hud.score.toLocaleString()} · Rows {hud.linesCleared}/{hud.linesTarget} · C{hud.cycle} {hud.phase.replace('_', ' ')} ({Math.ceil(hud.phaseTime)}s)
+                      Score {hud.score.toLocaleString()} · CR {hud.liveRating.toLocaleString()} · C{hud.cycle} ({Math.ceil(hud.phaseTime)}s)
                     </div>
                   </div>
                   <button
@@ -324,7 +326,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </button>
                 </div>
 
-                {/* Stance & Auto-Fire */}
+                {/* Stance, Auto-Fire & Casual Auto-Build */}
                 <div className="mt-2.5">
                   <div className="font-display text-[10px] font-bold uppercase tracking-wider text-cyan-300">
                     Fleet Stance (T)
@@ -343,11 +345,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                       </button>
                     ))}
                   </div>
-                  <div className="mt-2 flex items-center gap-1.5">
+                  <div className="mt-2 grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
                       onClick={onToggleAutoEngage}
-                      className={`qf-btn flex-1 rounded-lg border py-1.5 font-display text-[10px] font-bold uppercase ${
+                      className={`qf-btn rounded-lg border py-1.5 font-display text-[10px] font-bold uppercase ${
                         hud.autoEngage
                           ? 'border-emerald-400/55 bg-emerald-500/15 text-emerald-200'
                           : 'border-slate-700 bg-slate-900 text-slate-400'
@@ -357,13 +359,25 @@ export const GameHud: React.FC<GameHudProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => engine.advancePhaseEarly()}
-                      className="qf-btn flex items-center gap-1 rounded-lg border border-cyan-500/35 bg-slate-900 px-2.5 py-1.5 font-display text-[10px] font-bold uppercase text-cyan-200"
+                      onClick={onToggleAutoBuild}
+                      title="Smart AI drops blocks automatically every few seconds while you command ships & powers"
+                      className={`qf-btn rounded-lg border py-1.5 font-display text-[10px] font-bold uppercase ${
+                        hud.autoBuild
+                          ? 'border-cyan-400/65 bg-cyan-500/20 text-cyan-100'
+                          : 'border-slate-700 bg-slate-900 text-slate-400'
+                      }`}
                     >
-                      <FastForward className="h-3 w-3" />
-                      Next Wave +12⚡
+                      Auto-Build: {hud.autoBuild ? 'ON' : 'OFF'}
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => engine.advancePhaseEarly()}
+                    className="qf-btn mt-1.5 flex w-full items-center justify-center gap-1 rounded-lg border border-cyan-500/35 bg-slate-900 py-1.5 font-display text-[10px] font-bold uppercase text-cyan-200"
+                  >
+                    <FastForward className="h-3 w-3" />
+                    Call Next Wave Early (+12⚡)
+                  </button>
                 </div>
 
                 {/* Camera & Utilities */}
@@ -399,7 +413,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       </button>
                     ))}
                   </div>
-                  <div className="mt-2 grid grid-cols-3 gap-1.5">
+                  <div className={`mt-2 grid gap-1.5 ${onToggleFullscreen ? 'grid-cols-3' : 'grid-cols-2'}`}>
                     <button
                       type="button"
                       onClick={() => {
@@ -419,14 +433,16 @@ export const GameHud: React.FC<GameHudProps> = ({
                       {muted ? <VolumeX className="h-3 w-3 text-rose-400" /> : <Volume2 className="h-3 w-3 text-cyan-300" />}
                       {muted ? 'Muted' : 'Sound'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={onToggleFullscreen}
-                      className="qf-btn flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-900 py-1.5 font-display text-[10px] font-bold uppercase text-slate-200"
-                    >
-                      <Maximize2 className="h-3 w-3" />
-                      Full
-                    </button>
+                    {onToggleFullscreen && (
+                      <button
+                        type="button"
+                        onClick={onToggleFullscreen}
+                        className="qf-btn flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-900 py-1.5 font-display text-[10px] font-bold uppercase text-slate-200"
+                      >
+                        <Maximize2 className="h-3 w-3" />
+                        Full
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -664,16 +680,76 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         ) : null}
 
-        {/* COLLAPSED MINI BAR OR EXPANDED SLIM DOCK */}
+        {/* COLLAPSED 1-TAP MOBILE THUMB RAIL OR EXPANDED SLIM DOCK */}
         {!dockOpen ? (
-          <button
-            type="button"
-            onClick={onToggleDock}
-            className="qf-btn qf-surface flex items-center gap-1.5 rounded-lg border border-cyan-400/50 px-4 py-1.5 font-display text-xs font-bold uppercase tracking-wider text-cyan-200"
-          >
-            <ChevronUp className="h-4 w-4" />
-            Show Controls
-          </button>
+          <div className="qf-surface flex w-full items-center justify-between gap-1.5 rounded-xl p-1.5 sm:w-auto">
+            <button
+              type="button"
+              onClick={() => engine.smartSlamBestPlacement()}
+              title="Smart Drop: auto-aims & rotates block to the highest-value tile (line clears, asteroids, high ground)"
+              className="qf-btn flex h-10 flex-1 items-center justify-center gap-1 rounded-lg border border-cyan-300/75 bg-gradient-to-r from-cyan-600 to-sky-600 px-2.5 font-display text-[11px] font-extrabold uppercase tracking-wide text-white whitespace-nowrap sm:flex-none sm:px-3.5"
+            >
+              <ArrowDownToLine className="h-3.5 w-3.5 shrink-0" />
+              <span>Smart Drop</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => engine.quickDeploySmartShip()}
+              disabled={!canAffordShip}
+              title="Auto-Ship: deploys the best counter warship onto an optimal tile"
+              className={`qf-btn flex h-10 flex-1 items-center justify-center gap-1 rounded-lg border px-2.5 font-display text-[11px] font-bold uppercase whitespace-nowrap sm:flex-none sm:px-3 ${
+                canAffordShip
+                  ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-100'
+                  : 'border-slate-800 bg-slate-950/70 text-slate-500'
+              }`}
+            >
+              <Shield className="h-3.5 w-3.5 shrink-0" />
+              <span>Auto-Ship</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => engine.executeQuickCombo('hunt')}
+              disabled={!hud.quickCombo.huntReady}
+              title="1-Tap Hunt Combo: Scans high-probability Top Red Grid or Strikes glowing contacts immediately"
+              className={`qf-btn flex h-10 flex-1 items-center justify-center gap-1 rounded-lg border px-2.5 font-display text-[11px] font-bold uppercase whitespace-nowrap sm:flex-none sm:px-3 ${
+                hud.quickCombo.huntReady
+                  ? hud.quickCombo.huntLabel === 'Strike!'
+                    ? 'border-rose-400/85 bg-rose-500/25 text-rose-100'
+                    : 'border-cyan-400/65 bg-cyan-500/20 text-cyan-100'
+                  : 'border-slate-800 bg-slate-950/70 text-slate-500'
+              }`}
+            >
+              <Target className="h-3.5 w-3.5 shrink-0" />
+              <span>{hud.quickCombo.huntLabel}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => engine.executeQuickCombo('control')}
+              disabled={!hud.quickCombo.controlReady}
+              title="1-Tap Freeze → Shatter Combo on the densest incoming enemy cluster"
+              className={`qf-btn hidden h-10 items-center justify-center gap-1 rounded-lg border px-3 font-display text-[11px] font-bold uppercase whitespace-nowrap sm:flex ${
+                hud.quickCombo.controlReady
+                  ? 'border-fuchsia-400/70 bg-fuchsia-500/20 text-fuchsia-100'
+                  : 'border-slate-800 bg-slate-950/70 text-slate-500'
+              }`}
+            >
+              <Snowflake className="h-3.5 w-3.5 shrink-0" />
+              <span>{hud.quickCombo.controlLabel}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleDock}
+              title="Expand full Blocks, Ships & Powers dock (H)"
+              className="qf-btn flex h-10 shrink-0 items-center gap-1 rounded-lg border border-cyan-500/40 bg-slate-900 px-2.5 font-display text-[11px] font-bold uppercase text-cyan-200 whitespace-nowrap"
+            >
+              <ChevronUp className="h-4 w-4" />
+              <span className="hidden sm:inline">Full Dock</span>
+            </button>
+          </div>
         ) : (
           <div className="qf-surface w-full rounded-xl px-2.5 py-2">
             {/* Compact Tab Row + 1-Tap Quick Upgrade + Hide Button */}
@@ -717,7 +793,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <button
                   type="button"
                   onClick={onToggleDock}
-                  title="Hide Controls to maximize 3D view (H)"
+                  title="Collapse to 1-Tap Thumb Rail for maximum 3D view (H)"
                   className="qf-btn flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-900/80 text-slate-300 hover:border-cyan-400 hover:text-white"
                 >
                   <ChevronDown className="h-4 w-4" />
@@ -727,7 +803,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             {/* TAB 1: BLOCKS (Single sleek row!) */}
             {activeTab === 'sculpt' && (
-              <div className="mt-2 flex items-center justify-between gap-2">
+              <div className="mt-2 flex items-center justify-between gap-1.5">
                 <div className="flex items-center gap-2">
                   <MiniPiece piece={hud.nextPiece} label="Next" />
                   <span className="hidden text-[11px] text-slate-400 md:inline">
@@ -740,7 +816,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     type="button"
                     onClick={() => engine.rotateActivePiece()}
                     title="Spin block 90° (R)"
-                    className="qf-btn flex h-10 items-center gap-1 rounded-lg border border-cyan-400/45 bg-slate-900 px-3 font-display text-xs font-bold uppercase text-cyan-200 whitespace-nowrap"
+                    className="qf-btn flex h-10 items-center gap-1 rounded-lg border border-cyan-400/45 bg-slate-900 px-2.5 font-display text-xs font-bold uppercase text-cyan-200 whitespace-nowrap"
                   >
                     <RotateCw className="h-3.5 w-3.5" />
                     Spin
@@ -750,19 +826,28 @@ export const GameHud: React.FC<GameHudProps> = ({
                     onClick={() => engine.holdCurrentPiece()}
                     disabled={!hud.canHold}
                     title="Swap block with reserve (C)"
-                    className="qf-btn flex h-10 items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 font-display text-xs font-bold uppercase text-slate-200 whitespace-nowrap disabled:opacity-40"
+                    className="qf-btn flex h-10 items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 font-display text-xs font-bold uppercase text-slate-200 whitespace-nowrap disabled:opacity-40"
                   >
                     <Repeat className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">Swap</span>
                   </button>
                   <button
                     type="button"
+                    onClick={() => engine.smartSlamBestPlacement()}
+                    title="AI Smart Drop: automatically aims & rotates to best tactical spot"
+                    className="qf-btn flex h-10 items-center gap-1 rounded-lg border border-emerald-400/65 bg-emerald-500/20 px-2.5 font-display text-xs font-bold uppercase text-emerald-100 whitespace-nowrap"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-emerald-300" />
+                    Smart
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => engine.slamActivePiece()}
                     title="Drop block onto bottom grid (Space)"
-                    className="qf-btn flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-cyan-300/80 bg-gradient-to-r from-cyan-600 to-sky-600 px-4 font-display text-xs font-extrabold uppercase tracking-wider text-white whitespace-nowrap sm:flex-none"
+                    className="qf-btn flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-cyan-300/80 bg-gradient-to-r from-cyan-600 to-sky-600 px-3.5 font-display text-xs font-extrabold uppercase tracking-wider text-white whitespace-nowrap sm:flex-none"
                   >
                     <ArrowDownToLine className="h-4 w-4" />
-                    Drop Block
+                    Drop
                   </button>
                 </div>
               </div>

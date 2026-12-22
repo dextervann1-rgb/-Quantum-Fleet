@@ -1,0 +1,164 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedInt(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidUpgradesMap(m) {
+      return m is map
+        && m.keys().hasOnly([
+          'ae', 'hp', 'dmg', 'deploy', 'sonar', 'score',
+          'shield', 'crit', 'stasis', 'tactics', 'ordnance', 'evolution'
+        ])
+        && isBoundedInt(m.ae, 0, 5)
+        && isBoundedInt(m.hp, 0, 5)
+        && isBoundedInt(m.dmg, 0, 5)
+        && isBoundedInt(m.deploy, 0, 5)
+        && isBoundedInt(m.sonar, 0, 5)
+        && isBoundedInt(m.score, 0, 5)
+        && isBoundedInt(m.shield, 0, 5)
+        && isBoundedInt(m.crit, 0, 5)
+        && isBoundedInt(m.stasis, 0, 5)
+        && isBoundedInt(m.tactics, 0, 5)
+        && isBoundedInt(m.ordnance, 0, 5)
+        && isBoundedInt(m.evolution, 0, 5);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasOnly([
+          'uid', 'callsign', 'xp', 'rank', 'upgradePoints', 'upgrades',
+          'clearedSectors', 'unlockedMedals', 'highScore', 'endlessHighScore',
+          'dailyBestScore', 'dailyBestDate', 'dailyCompletedDate',
+          'bestCombo', 'bestCycle', 'totalMatches', 'wins', 'totalKills',
+          'totalAsteroids', 'totalLinesCleared', 'lastDailyBonus',
+          'tutorialSeen', 'matchHistory', 'updatedAt'
+        ])
+        && data.uid == userId
+        && isValidString(data.callsign, 1, 28)
+        && isBoundedInt(data.xp, 0, 10000000)
+        && isBoundedInt(data.rank, 1, 99)
+        && isBoundedInt(data.upgradePoints, 0, 999)
+        && isValidUpgradesMap(data.upgrades)
+        && data.clearedSectors is list && data.clearedSectors.size() <= 8
+        && data.unlockedMedals is list && data.unlockedMedals.size() <= 20
+        && isBoundedInt(data.highScore, 0, 10000000)
+        && isBoundedInt(data.endlessHighScore, 0, 10000000)
+        && isBoundedInt(data.dailyBestScore, 0, 10000000)
+        && isValidString(data.dailyBestDate, 0, 16)
+        && isValidString(data.dailyCompletedDate, 0, 16)
+        && isBoundedInt(data.bestCombo, 0, 999)
+        && isBoundedInt(data.bestCycle, 1, 999)
+        && isBoundedInt(data.totalMatches, 0, 100000)
+        && isBoundedInt(data.wins, 0, 100000)
+        && isBoundedInt(data.totalKills, 0, 10000000)
+        && isBoundedInt(data.totalAsteroids, 0, 10000000)
+        && isBoundedInt(data.totalLinesCleared, 0, 1000000)
+        && isValidString(data.lastDailyBonus, 0, 16)
+        && data.tutorialSeen is bool
+        && data.matchHistory is list && data.matchHistory.size() <= 14
+        && data.updatedAt == request.time;
+    }
+
+    function isValidLeaderboardEntry(data, userId, expectedMode) {
+      return data.keys().hasOnly([
+          'uid', 'callsign', 'mode', 'score', 'rating', 'grade', 'rank',
+          'sectorId', 'skillTier', 'cycle', 'maxCombo', 'dateKey', 'isPublic', 'updatedAt'
+        ])
+        && data.uid == userId
+        && isValidString(data.callsign, 1, 28)
+        && data.mode == expectedMode
+        && isBoundedInt(data.score, 0, 10000000)
+        && isBoundedInt(data.rating, 0, 9999)
+        && data.grade in ['S+', 'S', 'A', 'B', 'C']
+        && isBoundedInt(data.rank, 1, 99)
+        && data.sectorId in ['cobalt_nebula', 'helios_forge', 'emerald_rift', 'crimson_singularity', 'sovereign_apex']
+        && data.skillTier in ['cadet', 'commander', 'admiral', 'apex']
+        && isBoundedInt(data.cycle, 1, 999)
+        && isBoundedInt(data.maxCombo, 0, 999)
+        && isValidString(data.dateKey, 0, 16)
+        && data.isPublic == true
+        && data.updatedAt == request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid;
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    match /leaderboard_standard/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || (resource != null && existing().isPublic == true));
+      allow list: if existing().score >= 0;
+      allow create: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId, 'standard');
+      allow update: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId, 'standard')
+        && incoming().uid == existing().uid
+        && incoming().mode == existing().mode;
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    match /leaderboard_endless/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || (resource != null && existing().isPublic == true));
+      allow list: if existing().score >= 0;
+      allow create: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId, 'endless');
+      allow update: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId, 'endless')
+        && incoming().uid == existing().uid
+        && incoming().mode == existing().mode;
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    match /leaderboard_daily/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || (resource != null && existing().isPublic == true));
+      allow list: if existing().score >= 0;
+      allow create: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId, 'daily');
+      allow update: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId, 'daily')
+        && incoming().uid == existing().uid
+        && incoming().mode == existing().mode;
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

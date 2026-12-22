@@ -220,6 +220,7 @@ export function defaultSettings(): GameSettings {
     screenShake: true,
     cinematicTitle: true,
     autoEngage: true,
+    autoBuild: false,
     tacticalTips: true,
   };
 }

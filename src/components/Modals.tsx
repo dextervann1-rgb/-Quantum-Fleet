@@ -701,6 +701,7 @@ export const SettingsModal: React.FC<{
           { key: 'ambientPulse' as const, label: 'Ambient Space Synth', desc: 'Subtle deep sci-fi synth drone during active combat' },
           { key: 'screenShake' as const, label: 'Impact Camera Shake', desc: 'Tactile micro-shake on slams, railguns & strikes' },
           { key: 'autoEngage' as const, label: 'Fleet Auto-Engage', desc: 'Ships automatically lock onto raiders & asteroids' },
+          { key: 'autoBuild' as const, label: 'Casual Auto-Build AI', desc: 'Smart solver drops blocks automatically while you command ships & powers' },
           { key: 'tacticalTips' as const, label: 'Tactical Coach Tips', desc: 'Live single-line counter & ordnance callouts above dock' },
           { key: 'cinematicTitle' as const, label: 'Title Screen Orbit', desc: 'Smooth orbital camera sweep over the live arena' },
         ].map((item) => (
@@ -796,8 +797,9 @@ export const GameOverModal: React.FC<{
   onBriefing: () => void;
   onPlayAgain: () => void;
   onUpgrades: () => void;
+  onLeaderboard?: () => void;
   onMainMenu: () => void;
-}> = ({ hud, onNextSector, onBriefing, onPlayAgain, onUpgrades, onMainMenu }) => {
+}> = ({ hud, onNextSector, onBriefing, onPlayAgain, onUpgrades, onLeaderboard, onMainMenu }) => {
   const data = hud.gameOverData;
   if (!data) return null;
   const { victory, reason, breakdown } = data;
@@ -837,7 +839,9 @@ export const GameOverModal: React.FC<{
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-cyan-300">
             <Award className="h-3.5 w-3.5" />
-            <span>+{breakdown.xpEarned} Admiral XP</span>
+            <span>+{breakdown.xpEarned} XP</span>
+            <span className="text-slate-600">·</span>
+            <span className="font-mono-num text-amber-300">CR {hud.liveRating.toLocaleString()}</span>
             <span className="text-slate-600">·</span>
             <span className="text-fuchsia-300">
               Directives {completedObj}/{hud.objectives.length}
@@ -951,6 +955,16 @@ export const GameOverModal: React.FC<{
         >
           Upgrades
         </button>
+        {onLeaderboard && (
+          <button
+            type="button"
+            onClick={onLeaderboard}
+            className="qf-btn flex items-center gap-1.5 rounded-xl border border-cyan-400/50 bg-cyan-500/15 px-3.5 py-2.5 font-display text-xs font-bold uppercase tracking-wider text-cyan-200"
+          >
+            <Trophy className="h-3.5 w-3.5" />
+            Standings
+          </button>
+        )}
         <button
           type="button"
           onClick={onMainMenu}

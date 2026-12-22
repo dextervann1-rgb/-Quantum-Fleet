@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { User } from 'firebase/auth';
 import { BriefingModal } from './components/BriefingModal';
 import { GameHud } from './components/GameHud';
+import { LeaderboardModal } from './components/LeaderboardModal';
 import {
   GameOverModal,
   HowToPlayModal,
@@ -13,6 +15,15 @@ import {
 import { TitleScreen } from './components/TitleScreen';
 import { WeaponsCodexModal } from './components/WeaponsCodexModal';
 import { quantumAudio } from './game/audio';
+import {
+  loadCloudProfile,
+  mergeProfiles,
+  saveCloudProfile,
+  signInWithGoogle,
+  signOutCommander,
+  submitLeaderboardScore,
+  subscribeAuth,
+} from './game/cloud';
 import { QuantumFleetEngine } from './game/engine';
 import { QuantumSceneController } from './game/scene';
 import {
@@ -21,40 +32,104 @@ import {
   loadSettings,
   resetFullProfile,
   resetUpgrades,
+  saveProfile,
   saveSettings,
   upgradeStat,
 } from './game/storage';
-import { GameMode, GameSettings, HudSnapshot, PlayerProfile, SectorId, UpgradeLevels } from './game/types';
+import { GameMode, GameSettings, HudSnapshot, MatchRecord, PlayerProfile, SectorId, UpgradeLevels } from './game/types';
 
-type ActiveModal = null | 'upgrades' | 'stats' | 'howto' | 'settings' | 'weapons';
+type ActiveModal = null | 'upgrades' | 'stats' | 'howto' | 'settings' | 'weapons' | 'leaderboard';
 
 export default function App() {
   const [profile, setProfile] = useState<PlayerProfile>(() => loadProfile());
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [selectedMode, setSelectedMode] = useState<GameMode>('standard');
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
-  // Keep the battlefield unobstructed on first launch; the command dock remains one tap away.
+  // Keep the 3D battlefield wide open on launch with the 1-tap thumb rail ready below.
   const [dockOpen, setDockOpen] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
 
+  const userRef = useRef<User | null>(null);
+  const profileRef = useRef<PlayerProfile>(profile);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const calloutLayerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<QuantumSceneController | null>(null);
   const engineRef = useRef<QuantumFleetEngine | null>(null);
 
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+
+  const syncProfileToCloud = useCallback((nextProfile: PlayerProfile, explicitUser?: User | null) => {
+    const activeUser = explicitUser ?? userRef.current;
+    if (!activeUser) return;
+    void saveCloudProfile(activeUser, nextProfile).catch((err) => {
+      console.warn('Cloud profile sync skipped:', err);
+    });
+  }, []);
+
+  const handleMatchCompleted = useCallback(
+    (record: MatchRecord, updatedProfile: PlayerProfile) => {
+      const activeUser = userRef.current;
+      if (!activeUser) return;
+      void saveCloudProfile(activeUser, updatedProfile).catch((err) => {
+        console.warn('Post-match cloud save failed:', err);
+      });
+      void submitLeaderboardScore(activeUser, updatedProfile, record).catch((err) => {
+        console.warn('Leaderboard submit skipped:', err);
+      });
+    },
+    []
+  );
+
   if (!engineRef.current) {
     engineRef.current = new QuantumFleetEngine(
       profile,
       settings,
-      (updated) => setProfile(updated),
+      (updated) => {
+        setProfile(updated);
+        syncProfileToCloud(updated);
+      },
       () => {
         if (engineRef.current) {
           setHud(engineRef.current.getSnapshot());
         }
-      }
+      },
+      handleMatchCompleted
     );
   }
 
   const [hud, setHud] = useState<HudSnapshot>(() => engineRef.current!.getSnapshot());
+
+  // Firebase Auth listener + automatic non-destructive cloud profile merge
+  useEffect(() => {
+    const unsub = subscribeAuth((authUser) => {
+      setUser(authUser);
+      userRef.current = authUser;
+      if (!authUser) return;
+      void (async () => {
+        try {
+          const cloudProfile = await loadCloudProfile(authUser.uid);
+          if (cloudProfile) {
+            const merged = mergeProfiles(profileRef.current, cloudProfile);
+            saveProfile(merged);
+            setProfile(merged);
+            await saveCloudProfile(authUser, merged);
+          } else {
+            await saveCloudProfile(authUser, profileRef.current);
+          }
+        } catch (err) {
+          console.warn('Initial cloud sync skipped:', err);
+        }
+      })();
+    });
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     quantumAudio.configure(settings.masterVolume, settings.muted, settings.ambientPulse);
@@ -83,6 +158,29 @@ export default function App() {
     sceneRef.current?.setDockOpen(dockOpen);
   }, [dockOpen]);
 
+  const handleSignIn = useCallback(async () => {
+    quantumAudio.unlock();
+    quantumAudio.playUiClick();
+    setAuthBusy(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      console.warn('Google sign-in failed:', err);
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    quantumAudio.playUiClick();
+    setAuthBusy(true);
+    try {
+      await signOutCommander();
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
   const handleToggleMute = useCallback(() => {
     quantumAudio.unlock();
     setSettings((prev) => ({ ...prev, muted: !prev.muted }));
@@ -90,6 +188,11 @@ export default function App() {
 
   const handleToggleAutoEngage = useCallback(() => {
     setSettings((prev) => ({ ...prev, autoEngage: !prev.autoEngage }));
+    quantumAudio.playUiClick();
+  }, []);
+
+  const handleToggleAutoBuild = useCallback(() => {
+    setSettings((prev) => ({ ...prev, autoBuild: !prev.autoBuild }));
     quantumAudio.playUiClick();
   }, []);
 
@@ -105,7 +208,11 @@ export default function App() {
         if (e.code === 'Enter' || e.code === 'Space') {
           e.preventDefault();
           quantumAudio.unlock();
-          engine.openBriefing(selectedMode);
+          if (!profileRef.current.tutorialSeen) {
+            engine.startQuickIntro();
+          } else {
+            engine.openBriefing(selectedMode);
+          }
         }
         return;
       }
@@ -251,6 +358,7 @@ export default function App() {
     const res = claimDailyBonus(profile);
     if (res.claimed) {
       setProfile(res.profile);
+      syncProfileToCloud(res.profile);
       quantumAudio.playBeaconCollect();
     }
   };
@@ -260,16 +368,26 @@ export default function App() {
     const updated = upgradeStat(profile, key);
     if (updated !== profile) {
       setProfile(updated);
+      syncProfileToCloud(updated);
       quantumAudio.playDeploy();
     }
   };
 
   const handleResetUpgrades = () => {
     quantumAudio.playUiClick();
-    setProfile(resetUpgrades(profile));
+    const updated = resetUpgrades(profile);
+    setProfile(updated);
+    syncProfileToCloud(updated);
   };
 
   const engine = engineRef.current!;
+
+  const handleStartQuickIntro = () => {
+    setActiveModal(null);
+    setDockOpen(false);
+    quantumAudio.unlock();
+    engine.startQuickIntro();
+  };
 
   const handleStartTutorial = () => {
     setActiveModal(null);
@@ -288,6 +406,10 @@ export default function App() {
           profile={profile}
           selectedMode={selectedMode}
           canClaimDaily={canClaimDaily}
+          user={user}
+          authBusy={authBusy}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
           onSelectMode={(m) => {
             quantumAudio.unlock();
             quantumAudio.playUiClick();
@@ -297,6 +419,7 @@ export default function App() {
             quantumAudio.unlock();
             engine.openBriefing(selectedMode);
           }}
+          onStartQuickIntro={handleStartQuickIntro}
           onStartTutorial={handleStartTutorial}
           onClaimDaily={handleClaimDaily}
           onOpenModal={(m) => {
@@ -343,6 +466,7 @@ export default function App() {
           onResetView={() => sceneRef.current?.resetCameraView()}
           onToggleMute={handleToggleMute}
           onToggleAutoEngage={handleToggleAutoEngage}
+          onToggleAutoBuild={handleToggleAutoBuild}
           onOpenWeapons={() => {
             quantumAudio.playUiClick();
             setActiveModal('weapons');
@@ -363,7 +487,9 @@ export default function App() {
           onResume={() => engine.togglePause()}
           onRestart={() =>
             hud.tutorial?.active
-              ? engine.startTutorial()
+              ? hud.tutorial.quickIntro
+                ? engine.startQuickIntro()
+                : engine.startTutorial()
               : engine.startNewMatch(hud.mode, hud.sectorId, hud.skillTier, hud.doctrineId)
           }
           onWeapons={() => setActiveModal('weapons')}
@@ -384,10 +510,20 @@ export default function App() {
           onBriefing={() => engine.openBriefing(hud.mode)}
           onPlayAgain={() => engine.startNewMatch(hud.mode, hud.sectorId, hud.skillTier, hud.doctrineId)}
           onUpgrades={() => setActiveModal('upgrades')}
+          onLeaderboard={() => setActiveModal('leaderboard')}
           onMainMenu={() => engine.returnToTitle()}
         />
       )}
 
+      {activeModal === 'leaderboard' && (
+        <LeaderboardModal
+          initialMode={hud.screen === 'gameover' ? hud.mode : selectedMode}
+          user={user}
+          authBusy={authBusy}
+          onSignIn={handleSignIn}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
       {activeModal === 'upgrades' && (
         <UpgradesModal
           profile={profile}
@@ -409,10 +545,13 @@ export default function App() {
           onImportProfile={(imported) => {
             quantumAudio.playBeaconCollect();
             setProfile(imported);
+            syncProfileToCloud(imported);
           }}
           onResetProfile={() => {
             quantumAudio.playUiClick();
-            setProfile(resetFullProfile());
+            const fresh = resetFullProfile();
+            setProfile(fresh);
+            syncProfileToCloud(fresh);
           }}
           onClose={() => setActiveModal(null)}
         />

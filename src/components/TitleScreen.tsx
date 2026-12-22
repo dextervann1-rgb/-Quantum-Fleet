@@ -1,5 +1,24 @@
 import React, { useState } from 'react';
-import { Award, BarChart3, BookOpen, Calendar, Gift, GraduationCap, Infinity as InfinityIcon, Play, Settings, Shield, Sparkles, Swords } from 'lucide-react';
+import {
+  Award,
+  BarChart3,
+  BookOpen,
+  Calendar,
+  Cloud,
+  Gift,
+  GraduationCap,
+  Infinity as InfinityIcon,
+  LogIn,
+  LogOut,
+  Play,
+  Settings,
+  Shield,
+  Sparkles,
+  Swords,
+  Trophy,
+} from 'lucide-react';
+import { User } from 'firebase/auth';
+import { computeCommanderRating, sanitizeCallsign } from '../game/cloud';
 import { APP_ICON_URL, COMMANDER_MEDALS, GameMode, PlayerProfile } from '../game/types';
 import { getTodayDateKey, rankTitle, xpForNextRank } from '../game/storage';
 
@@ -7,24 +26,35 @@ interface TitleScreenProps {
   profile: PlayerProfile;
   selectedMode: GameMode;
   canClaimDaily: boolean;
+  user: User | null;
+  authBusy: boolean;
+  onSignIn: () => void;
+  onSignOut: () => void;
   onSelectMode: (mode: GameMode) => void;
   onPlay: () => void;
+  onStartQuickIntro: () => void;
   onStartTutorial: () => void;
   onClaimDaily: () => void;
-  onOpenModal: (modal: 'upgrades' | 'stats' | 'howto' | 'settings' | 'weapons') => void;
+  onOpenModal: (modal: 'upgrades' | 'stats' | 'howto' | 'settings' | 'weapons' | 'leaderboard') => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   profile,
   selectedMode,
   canClaimDaily,
+  user,
+  authBusy,
+  onSignIn,
+  onSignOut,
   onSelectMode,
   onPlay,
+  onStartQuickIntro,
   onStartTutorial,
   onClaimDaily,
   onOpenModal,
 }) => {
   const [iconBroken, setIconBroken] = useState(false);
+  const commanderRating = computeCommanderRating(profile);
   const nextXp = xpForNextRank(profile.rank);
   const xpPct = Math.min(100, Math.round((profile.xp / nextXp) * 100));
   const today = getTodayDateKey();
@@ -78,10 +108,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 text-xs tracking-wide text-slate-300">
+        <div className="flex flex-wrap items-center gap-3 text-xs tracking-wide text-slate-300">
           <div className="flex flex-wrap items-center gap-2.5 font-mono-num">
+            <span className="uppercase text-slate-400">Rating</span>
+            <span className="text-sm font-bold text-amber-300">{commanderRating.toLocaleString()}</span>
+            <span className="text-slate-600">·</span>
             <span className="uppercase text-slate-400">
-              {selectedMode === 'endless' ? 'Endless Best' : selectedMode === 'daily' ? 'Daily Best' : 'High Score'}
+              {selectedMode === 'endless' ? 'Endless' : selectedMode === 'daily' ? 'Daily' : 'Best'}
             </span>
             <span className="text-sm font-bold text-cyan-300">
               {(selectedMode === 'endless'
@@ -91,17 +124,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   : profile.highScore
               ).toLocaleString()}
             </span>
-            <span className="text-slate-600">·</span>
-            <span className="uppercase text-slate-400">Sectors</span>
-            <span className="text-sm font-bold text-fuchsia-300">{profile.clearedSectors.length}/5</span>
-            <span className="text-slate-600">·</span>
-            <span className="uppercase text-slate-400">Medals</span>
-            <span className="text-sm font-bold text-amber-300">
+            <span className="hidden text-slate-600 sm:inline">·</span>
+            <span className="hidden uppercase text-slate-400 sm:inline">Sectors</span>
+            <span className="hidden text-sm font-bold text-fuchsia-300 sm:inline">{profile.clearedSectors.length}/5</span>
+            <span className="hidden text-slate-600 md:inline">·</span>
+            <span className="hidden uppercase text-slate-400 md:inline">Medals</span>
+            <span className="hidden text-sm font-bold text-amber-300 md:inline">
               {profile.unlockedMedals.length}/{COMMANDER_MEDALS.length}
             </span>
-            <span className="text-slate-600">·</span>
-            <span className="uppercase text-slate-400">Wins</span>
-            <span className="text-sm font-bold text-emerald-300">{profile.wins}</span>
           </div>
 
           {canClaimDaily && (
@@ -112,6 +142,37 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             >
               <Gift className="h-3.5 w-3.5" />
               Daily +1 PT
+            </button>
+          )}
+
+          {user ? (
+            <div className="flex items-center gap-1.5">
+              <span
+                title="Cloud Save Synced across devices"
+                className="flex items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-2.5 py-1.5 font-display text-[11px] font-bold text-emerald-200"
+              >
+                <Cloud className="h-3.5 w-3.5 text-emerald-300" />
+                <span className="max-w-[110px] truncate">{sanitizeCallsign(user)}</span>
+              </span>
+              <button
+                type="button"
+                onClick={onSignOut}
+                title="Sign Out"
+                aria-label="Sign Out"
+                className="qf-btn rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:border-rose-400 hover:text-rose-200"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignIn}
+              disabled={authBusy}
+              className="qf-btn flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1.5 font-display text-[11px] font-bold uppercase tracking-wider text-cyan-100 hover:border-cyan-300 disabled:opacity-50"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              {authBusy ? 'Syncing...' : 'Cloud Sign-In'}
             </button>
           )}
         </div>
@@ -179,41 +240,54 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         {/* Single Dominant CTA */}
-        <div className="mt-5 flex flex-col items-center gap-4">
+        <div className="mt-5 flex flex-col items-center gap-3.5">
           <button
             type="button"
-            onClick={onPlay}
-            className="qf-btn group relative flex items-center gap-3 rounded-xl border border-cyan-300/70 bg-gradient-to-r from-cyan-500 via-sky-500 to-fuchsia-600 px-10 py-3.5 font-display text-lg font-extrabold uppercase tracking-[0.16em] text-white shadow-[0_0_36px_rgba(34,211,238,0.45)] hover:shadow-[0_0_48px_rgba(232,121,249,0.55)]"
+            onClick={!profile.tutorialSeen ? onStartQuickIntro : onPlay}
+            className="qf-btn group relative flex items-center gap-3 rounded-xl border border-cyan-300/70 bg-gradient-to-r from-cyan-500 via-sky-500 to-fuchsia-600 px-10 py-3.5 font-display text-base font-extrabold uppercase tracking-[0.15em] text-white shadow-[0_0_36px_rgba(34,211,238,0.45)] hover:shadow-[0_0_48px_rgba(232,121,249,0.55)] sm:text-lg"
           >
             <Play className="h-5 w-5 fill-current" />
-            {selectedMode === 'endless'
-              ? 'Endless Surge Briefing'
-              : selectedMode === 'daily'
-                ? 'Daily Tactical Op Briefing'
-                : 'Mission Briefing'}
+            {!profile.tutorialSeen
+              ? 'Play · 3-Step Live Intro'
+              : selectedMode === 'endless'
+                ? 'Endless Surge Briefing'
+                : selectedMode === 'daily'
+                  ? 'Daily Tactical Op Briefing'
+                  : 'Mission Briefing'}
           </button>
 
+          {!profile.tutorialSeen && (
+            <button
+              type="button"
+              onClick={onPlay}
+              className="font-display text-[11px] font-bold uppercase tracking-[0.16em] text-cyan-300/90 hover:text-white hover:underline"
+            >
+              Skip Intro → Open Mission Briefing
+            </button>
+          )}
+
           {/* Secondary Utility Row */}
-          <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenModal('leaderboard')}
+              className="qf-btn qf-surface flex items-center gap-1.5 rounded-lg border-amber-400/45 px-3.5 py-2 font-display text-xs font-bold uppercase tracking-wider text-amber-200 hover:border-amber-300"
+            >
+              <Trophy className="h-3.5 w-3.5 text-amber-300" />
+              Leaderboard
+            </button>
             <button
               type="button"
               onClick={onStartTutorial}
-              className={`qf-btn qf-surface flex items-center gap-2 rounded-lg px-4 py-2 font-display text-xs font-bold uppercase tracking-wider ${
-                !profile.tutorialSeen
-                  ? 'border-emerald-400/75 text-emerald-200 shadow-[0_0_20px_rgba(16,185,129,0.28)] hover:border-emerald-300'
-                  : 'text-emerald-200 hover:border-emerald-400/60'
-              }`}
+              className="qf-btn qf-surface flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-display text-xs font-bold uppercase tracking-wider text-emerald-200 hover:border-emerald-400/60"
             >
               <GraduationCap className="h-3.5 w-3.5 text-emerald-300" />
-              Interactive Tutorial
-              {!profile.tutorialSeen && (
-                <span className="font-mono-num text-[10px] text-amber-300">(+100 XP)</span>
-              )}
+              Flight School
             </button>
             <button
               type="button"
               onClick={() => onOpenModal('upgrades')}
-              className="qf-btn qf-surface flex items-center gap-2 rounded-lg px-4 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
+              className="qf-btn qf-surface flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
             >
               <Sparkles className="h-3.5 w-3.5 text-amber-300" />
               Upgrades
@@ -224,31 +298,31 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <button
               type="button"
               onClick={() => onOpenModal('stats')}
-              className="qf-btn qf-surface flex items-center gap-2 rounded-lg px-4 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
+              className="qf-btn qf-surface flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
             >
               <BarChart3 className="h-3.5 w-3.5 text-cyan-300" />
-              Stats &amp; Records
+              Records
             </button>
             <button
               type="button"
               onClick={() => onOpenModal('weapons')}
-              className="qf-btn qf-surface flex items-center gap-2 rounded-lg px-4 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
+              className="qf-btn qf-surface flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
             >
               <Swords className="h-3.5 w-3.5 text-rose-300" />
-              Weapons Guide
+              Weapons
             </button>
             <button
               type="button"
               onClick={() => onOpenModal('howto')}
-              className="qf-btn qf-surface flex items-center gap-2 rounded-lg px-4 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
+              className="qf-btn qf-surface flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
             >
               <BookOpen className="h-3.5 w-3.5 text-fuchsia-300" />
-              Tactical Guide
+              Guide
             </button>
             <button
               type="button"
               onClick={() => onOpenModal('settings')}
-              className="qf-btn qf-surface flex items-center gap-2 rounded-lg px-4 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
+              className="qf-btn qf-surface flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-display text-xs font-bold uppercase tracking-wider text-slate-100 hover:border-cyan-400/60"
             >
               <Settings className="h-3.5 w-3.5 text-slate-300" />
               Settings

@@ -88,10 +88,10 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
           <button
             type="button"
             onClick={() => onExit(false)}
-            aria-label="Exit Tutorial"
-            className="qf-btn rounded border border-rose-500/40 bg-rose-950/40 p-1 text-rose-200 hover:border-rose-400"
+            aria-label={tutorial.quickIntro ? 'Skip intro and fight live' : 'Exit Tutorial'}
+            className="qf-btn rounded border border-rose-500/40 bg-rose-950/40 px-1.5 py-0.5 font-display text-[10px] font-bold uppercase text-rose-200 hover:border-rose-400"
           >
-            <X className="h-3 w-3" />
+            {tutorial.quickIntro ? 'Fight' : <X className="h-3 w-3" />}
           </button>
         </div>
       </div>
